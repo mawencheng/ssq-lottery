@@ -1,0 +1,21 @@
+# Python 产物
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+.venv/
+venv/
+
+# 编辑器 / 系统
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# 运行产物
+*.log
+tmp/
+out/
+
+# 上传暂存目录（只读附件，不入库）
+.attachments/
