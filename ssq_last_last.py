@@ -16,69 +16,92 @@
 2) 参数区写法、中文报表行文保持不变，新信息只以“追加行”的形式输出。
 3) 所有“写错参数”的情况改为显式抛出 ConfigError / PoolShortage，不再静默降级。
 """
+import csv
 import itertools
 import math
+import os
 import random
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
 from typing import (Callable, Dict, FrozenSet, Iterable, List, Mapping, Optional,
                     Sequence, Set, Tuple)
 
-# ====================== 一、历史开奖数据区（每期只需追加一行） ======================
-# 格式：((红球1,红球2,...,红球6), 蓝球)，红球顺序随意，代码内部自动排序
-# 旧期放前面，【最新一期追加到列表末尾】，不要插到中间
-# 建议：至少保存30期以上，遗漏统计才准确；旧数据不要删
-history_draws = [
-    ((5,6,8,9,24,25),12),
+# ====================== 一、历史开奖数据区（外置到 draws.csv） ======================
+# 数据文件：draws.csv（与本文件同目录，可用环境变量 SSQ_DRAWS 覆盖路径）
+# 列：period,red1,red2,red3,red4,red5,red6,blue；首行表头；旧期在前，最新一期追加到末尾
+DRAWS_FILE = os.environ.get("SSQ_DRAWS") or os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "draws.csv")
 
-    ((3,4,10,13,16,25),9),
-    ((4,11,20,27,28,30),15),
-    ((11,12,13,19,20,31),3),
-    ((2,4,13,14,15,30),8),
-    ((6,11,13,14,22,30),14),
-    ((1,5,9,17,24,33),4),
-    ((6,11,13,14,20,28),16),
-    ((9,12,15,26,30,33),6),
-    ((2,5,16,19,26,32),14),
-    ((6,7,14,22,31,32),5),
 
-    ((1,4,11,12,17,29),11),
-    ((3,4,20,24,29,30),11),
-    ((7,18,23,24,29,31),10),
-    ((4,13,14,18,22,24),3),
-    ((10,19,24,27,28,33),12),
-    ((4,11,14,22,26,27),4),
-    ((5, 21, 22, 23, 28, 31), 14),
-    ((12, 22, 23, 25, 27, 30), 4),
-    ((13, 14, 16, 18, 20, 31), 3),
-    ((2, 7, 20, 24, 26, 30), 2),
+class DataError(ValueError):
+    """历史数据缺失或格式错误：显式报错，不做静默修正。"""
 
-    ((1, 2, 4, 17, 19, 30), 9),
-    ((4, 5, 20, 21, 26, 30), 12),
-    ((3, 11, 17, 22, 23, 29), 9),
-    ((4, 6, 10, 15, 26, 27), 11),
-    ((9, 10, 13, 22, 29, 32), 12),
-    ((13, 14, 19, 25, 29, 32), 12),
-    ((5, 6, 10, 25, 27, 30), 11),
-    ((3, 9, 16, 20, 25, 30), 5),
-    ((1, 2, 6, 16, 20, 28), 2),
-    ((1, 10, 19, 26, 31, 33), 15),
+    def __init__(self, code: str, message: str, line: Optional[int] = None):
+        self.code = code
+        self.line = line
+        loc = f"第{line}行 " if line is not None else ""
+        super().__init__(f"[{code}] {loc}{message}")
 
-    ((5, 9, 13, 17, 18, 21), 11),
-    ((7, 10, 11, 14, 21, 26), 13),
-    ((4, 5, 10, 17, 21, 32), 8),
-    ((2, 10, 16, 22, 26, 30), 8),
-    ((9, 11, 22, 27, 30, 33), 5),
-    ((2, 7, 9, 12, 18, 29), 12),
-    ((2, 14, 19, 21, 24, 27), 10),
-    ((2, 8, 15, 16, 23, 32), 3),
-    ((1, 6, 7, 10, 12, 18), 2),
-    ((10, 15, 20, 28, 32, 33), 1),
 
-    ((1, 3, 5, 15, 21, 22), 8),
-    ((7, 15, 17, 21, 27, 30), 14)
-    # ((3,9,16,20,25,30),5),   #示例，新期往末尾追加
-]
+def load_draws_csv(path: str) -> List[Tuple[Tuple[int, ...], int]]:
+    """读取并校验 draws.csv，返回 [((红1..红6), 蓝), ...]（保持文件顺序）。
+
+    校验项：表头、8 列、整数、期号非重复、6 个红球不重复且 1..33、蓝球 1..16。
+    缺文件 / 格式错一律抛 DataError（带行号），不做静默修正。
+    """
+    if not os.path.exists(path):
+        raise DataError("DRAWS_MISSING",
+                        f"找不到历史数据文件：{path}（可用环境变量 SSQ_DRAWS 指定路径）")
+    rows: List[Tuple[Tuple[int, ...], int]] = []
+    seen_period = {}
+    try:
+        with open(path, "r", encoding="utf-8-sig", newline="") as f:
+            reader = csv.reader(f)
+            header = next(reader, None)
+            if header is None:
+                raise DataError("DRAWS_EMPTY", f"数据文件为空：{path}")
+            head = [h.strip().lower() for h in header]
+            if len(head) != 8 or head[0] != "period":
+                raise DataError("DRAWS_HEADER",
+                                f"表头应为 period,red1,red2,red3,red4,red5,red6,blue，实际 {header}", 1)
+            for lineno, cells in enumerate(reader, 2):
+                if not any(c.strip() for c in cells):
+                    continue
+                if len(cells) != 8:
+                    raise DataError("DRAWS_COLUMNS", f"应为 8 列，实际 {len(cells)} 列：{cells}", lineno)
+                try:
+                    vals = [int(c) for c in cells]
+                except ValueError:
+                    raise DataError("DRAWS_INT", f"存在非整数字段：{cells}", lineno)
+                period, reds, blue = vals[0], vals[1:7], vals[7]
+                if period <= 0:
+                    raise DataError("DRAWS_PERIOD", f"期号必须为正整数：{period}", lineno)
+                if period in seen_period:
+                    raise DataError("DRAWS_PERIOD_DUP",
+                                    f"期号 {period} 重复（首次出现在第{seen_period[period]}行）", lineno)
+                if len(set(reds)) != 6:
+                    raise DataError("DRAWS_RED_DUP", f"红球有重复：{reds}", lineno)
+                if any(not (1 <= x <= 33) for x in reds):
+                    raise DataError("DRAWS_RED_RANGE", f"红球必须在 1..33：{reds}", lineno)
+                if not (1 <= blue <= 16):
+                    raise DataError("DRAWS_BLUE_RANGE", f"蓝球必须在 1..16：{blue}", lineno)
+                seen_period[period] = lineno
+                rows.append((tuple(sorted(reds)), blue))
+    except DataError:
+        raise
+    except OSError as e:
+        raise DataError("DRAWS_IO", f"读取失败：{e}")
+    if not rows:
+        raise DataError("DRAWS_EMPTY", f"数据文件没有任何有效期：{path}")
+    return rows
+
+
+try:
+    history_draws = load_draws_csv(DRAWS_FILE)
+except DataError as _exc:
+    print(f"\n❌ 历史数据错误：{_exc}")
+    print(f"   请检查数据文件：{DRAWS_FILE}（格式见 README）")
+    raise SystemExit(2)
 
 window_period: int = 43         # 遗漏统计窗口：算每个号码遗漏时只看最近 window_period 期
 miss_cap: int = window_period    # 遗漏封顶：超过该值不再上涨，防止冷号遗漏无限变大
