@@ -37,7 +37,7 @@ def main():
     args = ap.parse_args()
 
     m = load(args.module)
-    cfg = m.Config.from_globals().resolve()
+    cfg = m.config_from_globals()
     ctx = m.build_context(m.history_draws, cfg)
     rm, bm = ctx.profile.red, ctx.profile.blue
     last = list(m.history_draws[-1][0])
