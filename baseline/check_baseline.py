@@ -157,7 +157,7 @@ def regen_legacy(path, seed, n):
         "unique_red": len({tuple(r) for r, _ in tickets}),
         "unique_full": len({(tuple(r), b) for r, b in tickets}),
         "duplicate_red": len(tickets) - len({tuple(r) for r, _ in tickets}),
-        "dedupe": False,
+        "dedupe": bool(getattr(m, "enable_dedupe", False)),
         "red_counts": {str(v): red_cnt[v] for v in range(1, 34)},
         "blue_counts": {str(v): blue_cnt[v] for v in range(1, 17)},
         "hwc_dist": {"%d-%d-%d" % k: v for k, v in sorted(hwc.items())},

@@ -98,9 +98,9 @@ max_sum: int = 130      # 和值上限
 # -------- AC值（号码离散度，带开关） --------
 enable_ac_filter: bool = True  # True=开启AC过滤；False=不算AC、不校验
 ac_min: int = 6                 # AC允许下限；6~9是历史上最常见区间
-ac_max: int = 9                 # AC允许上限；调低下限=允许扎堆号
-                                # 注：上限同样生效，ac_max=9 会把 AC=10（最离散，85,308注=7.70%）一起排除；
-                                #     若只想去掉“扎堆号”，应把 ac_max 设为 10；启动自检会报 INTENT_CONFLICT。
+ac_max: int = 10                # AC允许上限；注释本意是“只排除扎堆号（低AC）”，故上限放到 10（AC 的理论最大值）
+                                # 注：ac_max=9 会连最离散的 AC=10（85,308注=7.70%）一起排除，与注释本意冲突；
+                                #     新版默认 10，只排 AC<6 的扎堆注。代价：合法空间 +12.0%。
 
 # -------- 红球冷热遗漏（校验层：生成完一注必须满足，否则丢弃） --------
 hot_threshold: int = 3          # 遗漏<=3 算热号（上期刚出的遗漏为0）
@@ -119,10 +119,9 @@ max_single_miss: int = miss_cap # 单个号码允许的最大遗漏
 # -------- 近N期高频红球（两套选法 + 开关） --------
 enable_recent_high_freq: bool = True   # True=硬校验；False=只打印集合，不参与过滤
 high_freq_mode = "threshold"            # "threshold"=按次数阈值；"topK"=按次数排名取前K个
-recent_high_freq_threshold = 7          # 阈值模式：31期每号均值5.64次，取7才有区分度(约8-11个号)
-                                        # 注：程序按窗口算出的“推荐阈值”见 suggest_freq_threshold()，
-                                        #     43期推荐=9；当前 7 低于均值7.82，区分度很弱，
-                                        #     启动自检报 STALE_THRESHOLD。两者统一走同一函数。
+recent_high_freq_threshold = 9          # 阈值模式：取近N期出现次数 >= 该值的号
+                                        # 与 suggest_freq_threshold(43)=9 完全一致（旧默认 7 低于均值7.82，区分度弱）
+                                        # 代价：高频集合 24→12 个，合法空间 −4.4%，接受率 0.501→0.479
 recent_high_freq_top_k = 10             # topK模式：取次数最多的前K个（建议8~12，集合大小稳定）
 min_need_high_freq_num = 1              # 每注红球至少包含几个高频号；设2以上会明显变严
 
@@ -147,7 +146,8 @@ blue_miss_max: int = window_period  # 蓝球允许最大遗漏（= 遗漏窗口 
 # -------- 生成控制 --------
 generate_count: int = 3         # 生成多少注
 max_try_times: int = 10000     # 最大尝试次数，防死循环（是“尝试预算”，与成功注数分开计量）
-enable_dedupe: bool = False    # True=对红球组合去重；False=保留重复（旧行为）
+enable_dedupe: bool = True     # True=对红球组合去重（同一注不重复出现）；False=保留重复（旧行为）
+                               # 代价：需要更多尝试次数才能凑满目标注数；上限=合法空间大小
 
 # -------- 大众度模块（只降低分奖风险，不提高中奖率） --------
 enable_mass_module: bool = True    # True=按大众度加权抽号（偏向冷门组合）；False=纯随机
