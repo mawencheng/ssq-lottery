@@ -11,7 +11,7 @@
 
 ## 1. 快速开始
 
-依赖：Python 3.9+，只用标准库。无需 pip 安装。
+依赖：Python 3.9+（实测 3.13），只用标准库，无需 pip 安装。解压即用。
 
 ```bash
 python3 ssq_last_last.py
@@ -19,6 +19,13 @@ python3 ssq_last_last.py
 
 输出包含：冷热池、高频号诊断、启动自检、近 43 期统计、若干注号码及每注指标，
 最后是「大众度一览」表与均匀随机对照。
+
+更新历史数据（可选，需要联网）：
+
+```bash
+python3 fetch_draws.py            # 抓取官网全部可得历史并合并进 draws.csv
+python3 fetch_draws.py --dry-run  # 只抓取与校验，不改 draws.csv
+```
 
 验收（可选）：
 
@@ -94,6 +101,25 @@ SSQ_DRAWS=/path/to/draws.csv python3 ssq_last_last.py
 ```
 
 建议至少 30 期以上，遗漏与冷热统计才稳定（不足 `window_period=43` 期会在启动自检里提示）。
+
+### 3.1 自动抓取（fetch_draws.py）
+
+数据来源：中国福彩官网公开接口
+`https://www.cwl.gov.cn/cwl_admin/front/cwlkj/search/kjxx/findDrawNotice`。
+
+```bash
+python3 fetch_draws.py --help
+python3 fetch_draws.py --by-year --sleep 0.3   # 按年扫描，显式核对每一年
+```
+
+脚本特性：分页抓取、每页限速、失败指数退避重试、单页超时、逐条校验
+（期号 7 位且唯一、6 红不重复且 1..33、蓝球 1..16）、先写候选文件
+`draws_fetched.csv` 再合并去重。合并时**不覆盖已有记录**：原有 43 期按号码内容
+全部保留，并对应到真实期号。
+
+> **数据可用性（2026-12 实测）**：该公开接口最多返回 **2101 期（2013-01 至今）**；
+> 按年查询 2003–2012 时接口返回 `total=0`，即不提供 2003 年起的更早数据。
+> 脚本如实记录缺失年份，**不伪造数据**；若接口日后开放更早数据，`--by-year` 会自动抓到。
 
 ---
 

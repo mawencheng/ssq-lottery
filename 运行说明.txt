@@ -1,0 +1,29 @@
+双色球号码生成器 · 运行说明
+==============================
+
+一、环境
+  Python 3.9 及以上（实测 3.13）。只用标准库，无需 pip 安装。
+  解压后进入 ssq_project 目录即可运行。
+
+二、快速运行
+  python3 ssq_last_last.py
+  输出：冷热池、高频号诊断、启动自检、近 43 期统计、号码及指标、大众度一览。
+
+三、更新历史数据（可选，需联网）
+  python3 fetch_draws.py            # 抓取并合并进 draws.csv
+  python3 fetch_draws.py --by-year  # 按年扫描，核对每年覆盖情况
+  python3 fetch_draws.py --dry-run   # 只抓取校验，不改 draws.csv
+  数据文件为 draws.csv，格式见 README.md 第 3 节。
+
+四、验收
+  python3 baseline/check_baseline.py --regen-legacy ./ssq_last_last.py \
+      --baseline baseline/ssq_baseline_seed20241214_v2.json
+  python3 verify_mass_acceptance.py
+
+五、当前数据
+  draws.csv 共 2101 期，年份 2013–2026。
+  官网公开接口不提供 2003–2012 数据（按年查询返回 total=0），未伪造。
+
+六、声明
+  开奖完全随机，本程序不提高中奖概率；大众度仅用于降低分奖风险。
+  请理性小额娱乐。

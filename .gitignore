@@ -16,6 +16,8 @@ venv/
 *.log
 tmp/
 out/
+*.zip
+draws_fetched.csv
 
 # 上传暂存目录（只读附件，不入库）
 .attachments/
