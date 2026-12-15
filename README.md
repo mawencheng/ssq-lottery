@@ -47,6 +47,7 @@ python3 verify_mass_acceptance.py
 
 ```
 ssq_last_last.py            主程序：参数区 + 兼容层（旧入口）+ 中文报表
+backtest.py                 walk-forward 回测 CLI（逐期回放 + 随机基线 + CSV）
 prob_calc.py                概率与期望计算器（CLI）
 draws.csv                   历史开奖数据（外置，见 §3）
 prizes.csv                  各期各奖级中奖注数与单注奖金（抓取时落盘）
@@ -59,11 +60,13 @@ ssq/                        算法六层（单向依赖）
   sampler.py                采样层：配额 / 全局 / 枚举
   scoring.py                打分层：大众度（复用形态技能）
   generator.py              生成层：生成循环 + 软排序生成
-  backtest.py               回测层：超几何基线 + 滚动回测
+  backtest.py               回测层：超几何基线 + walk-forward + 随机基线 + CSV
   report.py                 报表层：启动自检 / 统计 / 大众度表
   probability.py            概率层：六奖级精确概率（Fraction）
   ev.py                     期望层：固定奖精确 + 浮动奖估算
 tests/test_probability.py   概率与期望单元测试
+tests/test_backtest.py      回测层单元测试（无泄漏 / 同注数 / CSV）
+backtest_out/               首轮回测结果（backtest_periods.csv + backtest_summary.csv）
 baseline/
   check_baseline.py         基线检查器
   build_baseline.py         新基线生成器
@@ -229,20 +232,65 @@ python3 -m unittest discover -s tests -v                   # 单元测试
 
 ---
 
-## 8. 回测层
+## 8. 回测层（walk-forward）
 
-`ssq/backtest.py` 提供：
+```bash
+python3 backtest.py                       # 默认 3 注/期，预热 43 期，seed=20241214
+python3 backtest.py --k 5 --seed 42       # 每期 5 注
+python3 backtest.py --out backtest_out    # 指定 CSV 输出目录
+```
+
+口径：对每个目标期 t，**只用 `draws[:t]`**（第 t 期之前的数据）重建遗漏/冷热/高频，
+再复用主程序同一套生成/校验逻辑（`ssq.generator.generate` + 参数区配置）产出 k 注，
+与 `draws[t]` 真实开奖比对。同时跑**同注数均匀随机基线**（6 红 1..33 + 1 蓝 1..16）。
+
+输出：
+
+- `backtest_out/backtest_periods.csv`：逐期明细（期号、逐注红球命中数、蓝球命中、奖级）；
+- `backtest_out/backtest_summary.csv`：汇总（红球命中分布、蓝球命中率、六奖级次数、z 值）。
+
+`ssq/backtest.py` 也提供函数接口：
 
 ```python
 from ssq.config import Config
-from ssq.backtest import run_backtest, hypergeom_pmf
+from ssq.backtest import run_backtest, run_random_baseline, hypergeom_pmf
 
-rep = run_backtest(history_draws, Config(seed=1), k=3)
-print(rep.z, rep.hit_dist, rep.expected)
+rep = run_backtest(history_draws, Config(seed=1), k=3, start=43)
+base = run_random_baseline(history_draws, k=3, start=43)
+print(rep.z, rep.blue_hit_rate, rep.level_counts)
 ```
 
-严格只用「当期之前」的数据构建特征，避免数据泄漏；`hypergeom_pmf()` 给出
-「随机选号」下命中个数的理论分布（均值 1.09），用于判断是否只是随机波动。
+### 8.1 首轮回测关键数字（2101 期数据，预热 43 期）
+
+回测区间第 44~2101 期（期号 2013044~2026143），共 2058 期；每期 3 注，合计 6165 注。
+其中第 1036、1037、1232 期因最近 8 期恰好覆盖全部 33 个红球（冷池为空），
+「3 热 2 温 1 冷」在该数据状态下不可满足，生成 0 注——基线按 0 注对齐，不虚增样本。
+
+| 指标 | 生成器 | 随机基线 | 理论 |
+|---|---|---|---|
+| 红球平均命中 | 1.0899 (z=−0.09) | 1.1032 (z=+1.11) | 1.0909 |
+| 命中 0/1/2/3/4 个占比 | 27.07% / 43.28% / 23.73% / 5.43% / 0.49% | 25.73% / 44.70% / 23.41% / 5.86% / 0.31% | 26.73% / 43.73% / 23.77% / 5.28% / 0.48% |
+| 蓝球命中率 | 6.5856% (z=+1.09) | 6.2287% (z=−0.07) | 6.2500% |
+| 总中奖率 | 7.0397% | 6.5369% | 6.7095% |
+| 四/五/六等奖次数 | 2 / 50 / 382 | 0 / 40 / 363 | 2.68 / 47.83 / 363.07 |
+| 一/二/三等奖次数 | 0 / 0 / 0 | 0 / 0 / 0 | 0.0003 / 0.0052 / 0.0564 |
+
+结论：生成器与随机基线都落在理论值附近（|z|<1.5，统计波动范围内），
+**没有证据表明现有冷热/高频/AC 硬校验提高了中奖概率**；一~三等奖期望次数远小于 1，
+回测期数不足以观测，只有五/六等奖次数具参考性。
+
+> 单注命中数在「目标期均匀独立」下恒为超几何分布，与选号策略无关。
+> 回测只能验证实现无泄漏、无偏，**不能**用来证明策略优于随机。
+
+口径边界：
+
+- 回测跑的是**硬约束主路径**（配额采样 + 谓词校验）；大众度软排序只改变同一合法池内的
+  抽取权重，不改变号码合法性，也不改变中奖概率，故未纳入回测。
+- 当前默认 `blue_miss_max=window_period` 恒真（见 §4.1），蓝球等价于 1..16 均匀随机；
+  若以后启用真实蓝球遗漏上限，需同步核对 `generate()` 的蓝球过滤口径。
+
+`tests/test_backtest.py` 覆盖：超几何数值、无数据泄漏（每期只喂 `draws[:t]`）、
+生成器与基线同注数、CSV 行列完整。
 
 ---
 
