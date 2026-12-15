@@ -42,6 +42,10 @@ class PeriodResult:
     hits: List[int]
     blue_hits: List[bool] = field(default_factory=list)
     levels: List[int] = field(default_factory=list)
+    attempts: int = 0
+    hwc: List[Tuple[int, int, int]] = field(default_factory=list)
+    high_freq_size: int = 0
+    hwc_relaxed: bool = False
 
 
 @dataclass(frozen=True)
@@ -62,6 +66,9 @@ class BacktestReport:
     expected_level_counts: Dict[int, float] = field(default_factory=dict)
     win_rate: float = 0.0
     expected_win_rate: float = 0.0
+    attempts_total: int = 0
+    acceptance_rate: float = 0.0
+    relaxed_periods: int = 0
 
 
 def _judge(predicted: Sequence[Tuple[Sequence[int], int]],
@@ -87,7 +94,7 @@ def _summarize(per: List[PeriodResult], expected: Dict[int, float],
     levels = [lv for p in per for lv in p.levels]
     n = len(all_hits)
     if n == 0:
-        return BacktestReport(0, per, {}, expected, 0.0,
+        return BacktestReport(len(per), per, {}, expected, 0.0,
                               warnings or ["没有可回测的期数"], seed)
 
     counts: Dict[int, int] = {}
@@ -111,10 +118,14 @@ def _summarize(per: List[PeriodResult], expected: Dict[int, float],
             level_counts[lv] += 1
     exp_levels = {lv: n * float(PRIZE_PROB[lv]) for lv in PRIZE_LEVELS}
     win_rate = sum(1 for lv in levels if lv > 0) / n
+    attempts = sum(p.attempts for p in per)
+    acceptance = n / attempts if attempts else 0.0
+    relaxed = sum(1 for p in per if p.hwc_relaxed)
 
     return BacktestReport(len(per), per, hit_dist, expected, z, warnings, seed, n,
                           mean, b_rate, p0, b_z, level_counts, exp_levels,
-                          win_rate, float(total_win_fraction()))
+                          win_rate, float(total_win_fraction()), attempts,
+                          acceptance, relaxed)
 
 
 def run_backtest(draws: Sequence[Draw], cfg: Config, *, k: int = 3,
@@ -136,9 +147,14 @@ def run_backtest(draws: Sequence[Draw], cfg: Config, *, k: int = 3,
         res = generate(c, ctx, k=k, scorer=scorer)
         predicted = list(zip(res.tickets, res.blues))
         hits, blue_hits, levels = _judge(predicted, draw_list[t])
-        per.append(PeriodResult(t, predicted, hits, blue_hits, levels))
+        hwc = [ctx.profile.composition(red) for red in res.tickets] if ctx.profile else []
+        per.append(PeriodResult(t, predicted, hits, blue_hits, levels,
+                                res.attempts, hwc, len(ctx.high_freq),
+                                res.hwc_relaxed))
         if len(predicted) < k:
             warnings.append(f"第{t}期生成不足：{len(predicted)}/{k}")
+        elif res.hwc_relaxed:
+            warnings.append(f"第{t}期冷热池容量不足，配额已运行期放宽")
     return _summarize(per, hypergeom_pmf(), seed, warnings)
 
 
@@ -159,7 +175,7 @@ def run_random_baseline(draws: Sequence[Draw], *, k: int = 3,
         predicted = [(tuple(sorted(rng.sample(range(1, RED_N + 1), RED_K))),
                       rng.randint(1, BLUE_N)) for _ in range(n)]
         hits, blue_hits, levels = _judge(predicted, draw_list[t])
-        per.append(PeriodResult(t, predicted, hits, blue_hits, levels))
+        per.append(PeriodResult(t, predicted, hits, blue_hits, levels, attempts=n))
     return _summarize(per, hypergeom_pmf(), seed, [])
 
 
@@ -203,6 +219,9 @@ def summary_rows(gen: BacktestReport, base: Optional[BacktestReport] = None) -> 
     rows: List[Tuple[str, object, object, object]] = [
         ("periods", gen.periods, base.periods, ""),
         ("tickets_total", gen.tickets_total, base.tickets_total, ""),
+        ("attempts_total", gen.attempts_total, base.attempts_total, ""),
+        ("acceptance_rate", round(gen.acceptance_rate, 6), round(base.acceptance_rate, 6), ""),
+        ("relaxed_periods", gen.relaxed_periods, base.relaxed_periods, ""),
         ("red_mean_hits", round(gen.mean_hits, 6), round(base.mean_hits, 6), round(e_mean, 6)),
         ("red_z", round(gen.z, 4), round(base.z, 4), 0.0),
     ]

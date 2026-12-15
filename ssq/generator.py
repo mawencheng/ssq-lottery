@@ -8,7 +8,9 @@ from .constraints import (RED_CODES, ConstraintContext, RejectCounter,
                           build_red_predicates, check_red, valid_blues)
 from .data import Draw
 from .features import build_profile
-from .sampler import EnumerativeSampler, Exhausted, GlobalSampler, PoolShortage, QuotaSampler
+from .sampler import (EnumerativeSampler, Exhausted, GlobalSampler,
+                      JitterQuotaSampler, PoolShortage, QuotaSampler,
+                      effective_hwc_config)
 from .scoring import weighted_sample
 
 
@@ -27,6 +29,7 @@ class GenerationResult:
     seed: Optional[int] = None
     warnings: List[str] = field(default_factory=list)
     blues: List[int] = field(default_factory=list)
+    hwc_relaxed: bool = False
 
 
 def build_context(draws: Sequence[Draw], cfg: Config) -> ConstraintContext:
@@ -47,19 +50,31 @@ def generate(cfg: Config, ctx: ConstraintContext, *, k: Optional[int] = None,
     rng = random.Random(cfg.seed)
     res = GenerationResult(tickets=[], seed=cfg.seed)
     counter = RejectCounter(RED_CODES)
-    preds = build_red_predicates(cfg)
+
+    pools = (ctx.profile.hot, ctx.profile.warm, ctx.profile.cold)
+    eff_cfg, relax_reason = effective_hwc_config(cfg, pools)
+    if relax_reason:
+        res.hwc_relaxed = True
+        res.warnings.append(relax_reason)
+    preds = build_red_predicates(eff_cfg)
     blues = valid_blues(cfg)
     if not blues:
         raise NoValidBlue("蓝球过滤条件过严：1~16 没有一个蓝球符合，请放宽 blue_* 参数")
 
     if sampler is None:
-        pools = (ctx.profile.hot, ctx.profile.warm, ctx.profile.cold)
-        try:
-            sampler = QuotaSampler(pools, cfg.quota, rng)
-        except PoolShortage as e:
-            res.fallbacks += 1
-            res.warnings.append(f"冷热池容量不足（{e}），已降级为全局随机采样")
-            sampler = GlobalSampler(range(1, 34), 6, rng)
+        q = eff_cfg.quota
+        locked = (eff_cfg.min_hot == eff_cfg.max_hot == q.hot
+                  and eff_cfg.min_warm == eff_cfg.max_warm == q.warm
+                  and eff_cfg.min_cold == eff_cfg.max_cold == q.cold)
+        if locked:
+            try:
+                sampler = QuotaSampler(pools, q, rng)
+            except PoolShortage as e:
+                res.fallbacks += 1
+                res.warnings.append(f"冷热池容量不足（{e}），已降级为全局随机采样")
+                sampler = GlobalSampler(range(1, 34), 6, rng)
+        else:
+            sampler = JitterQuotaSampler(pools, eff_cfg, rng)
 
     if scorer is not None:
         return _generate_scored(cfg, ctx, k, rng, res, counter, preds, sampler, scorer, blues)

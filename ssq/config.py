@@ -75,23 +75,23 @@ class Config:
     # ---- AC ----
     enable_ac_filter: bool = True
     ac_min: int = 6
-    ac_max: int = 9
+    ac_max: int = 10
     # ---- 冷热 ----
     hot_threshold: int = 3
     warm_threshold: int = 8
     quota: Quota = field(default_factory=Quota)
-    min_hot: int = 3
-    max_hot: int = 3
-    min_warm: int = 2
-    max_warm: int = 2
-    min_cold: int = 1
-    max_cold: int = 1
+    min_hot: int = 2
+    max_hot: int = 4
+    min_warm: int = 1
+    max_warm: int = 3
+    min_cold: int = 0
+    max_cold: int = 2
     min_single_miss: int = 0
     max_single_miss: Optional[int] = None
     # ---- 高频 ----
     enable_recent_high_freq: bool = True
     high_freq_mode: str = "threshold"
-    recent_high_freq_threshold: Optional[int] = None
+    recent_high_freq_threshold: Optional[int] = 9
     recent_high_freq_top_k: int = 10
     min_need_high_freq_num: int = 1
     # ---- 蓝球 ----
@@ -105,7 +105,7 @@ class Config:
     generate_count: int = 3
     max_try_times: int = 10000
     seed: Optional[int] = None
-    dedupe: bool = False
+    dedupe: bool = True
     sampler: str = "quota"
     candidate_pool_size: int = 2000
     score_temperature: float = 1.0
@@ -141,6 +141,14 @@ class Config:
         if self.min_sum > self.max_sum:
             raise ConfigError("BOUND_INVERTED", {"field": "sum", "min": self.min_sum,
                                                  "max": self.max_sum}, "和值下限大于上限")
+        lo_hwc = self.min_hot + self.min_warm + self.min_cold
+        hi_hwc = self.max_hot + self.max_warm + self.max_cold
+        if lo_hwc > 6:
+            raise ConfigError("HWC_MIN_SUM", {"min_sum": lo_hwc},
+                              f"热/温/冷下限之和 {lo_hwc} > 6，无法凑出一注 6 红")
+        if hi_hwc < 6:
+            raise ConfigError("HWC_MAX_SUM", {"max_sum": hi_hwc},
+                              f"热/温/冷上限之和 {hi_hwc} < 6，无法凑出一注 6 红")
         if self.enable_ac_filter and self.ac_min > self.ac_max:
             raise ConfigError("BOUND_INVERTED", {"field": "ac", "min": self.ac_min,
                                                  "max": self.ac_max}, "AC 下限大于上限")

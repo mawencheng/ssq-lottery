@@ -100,7 +100,8 @@ def main():
         print(f"⚠️ ……另有 {len(gen.warnings) - 5} 条生成不足告警")
 
     print(f"\n期数 {gen.periods}｜生成注数 {gen.tickets_total}｜"
-          f"随机基线注数 {base.tickets_total}")
+          f"随机基线注数 {base.tickets_total}｜接受率 {gen.acceptance_rate:.4f}"
+          f"｜运行期放宽 {gen.relaxed_periods} 期")
 
     print("\n【红球命中数分布】（每注与当期真实红球的交集个数）")
     head = f"{'命中':<6}{'生成':<12}{'生成占比':<12}{'基线占比':<12}{'理论占比':<12}"
