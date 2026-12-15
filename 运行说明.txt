@@ -14,16 +14,26 @@
   python3 fetch_draws.py --by-year  # 按年扫描，核对每年覆盖情况
   python3 fetch_draws.py --dry-run   # 只抓取校验，不改 draws.csv
   数据文件为 draws.csv，格式见 README.md 第 3 节。
+  同时落盘 prizes.csv（各期各奖级中奖注数与单注奖金）。
 
-四、验收
+四、概率与期望计算器
+  python3 prob_calc.py --from-generator --count 5
+  python3 prob_calc.py --tickets "01 02 03 04 05 06 + 07"
+  python3 prob_calc.py --file tickets.txt
+  关键数字（2101 期历史均值）：总中奖率 6.709453%，固定奖返还 0.4863 元/注，
+  期望回报 1.0832 元/注（返还率 54.16%），每注期望亏损 0.9168 元（投注 2 元）。
+  一、二等奖金额为「估算/假设」，输出中已标注，不是事实值。
+
+五、验收与测试
+  python3 -m unittest discover -s tests -v
   python3 baseline/check_baseline.py --regen-legacy ./ssq_last_last.py \
       --baseline baseline/ssq_baseline_seed20241214_v2.json
   python3 verify_mass_acceptance.py
 
-五、当前数据
+六、当前数据
   draws.csv 共 2101 期，年份 2013–2026。
   官网公开接口不提供 2003–2012 数据（按年查询返回 total=0），未伪造。
 
-六、声明
+七、声明
   开奖完全随机，本程序不提高中奖概率；大众度仅用于降低分奖风险。
-  请理性小额娱乐。
+  概率只与规则有关，与选号无关。请理性小额娱乐。

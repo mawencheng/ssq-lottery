@@ -47,7 +47,9 @@ python3 verify_mass_acceptance.py
 
 ```
 ssq_last_last.py            主程序：参数区 + 兼容层（旧入口）+ 中文报表
+prob_calc.py                概率与期望计算器（CLI）
 draws.csv                   历史开奖数据（外置，见 §3）
+prizes.csv                  各期各奖级中奖注数与单注奖金（抓取时落盘）
 ssq/                        算法六层（单向依赖）
   config.py                 配置层：Config / Quota / 校验
   data.py                   数据层：draws.csv 读取与校验
@@ -59,6 +61,9 @@ ssq/                        算法六层（单向依赖）
   generator.py              生成层：生成循环 + 软排序生成
   backtest.py               回测层：超几何基线 + 滚动回测
   report.py                 报表层：启动自检 / 统计 / 大众度表
+  probability.py            概率层：六奖级精确概率（Fraction）
+  ev.py                     期望层：固定奖精确 + 浮动奖估算
+tests/test_probability.py   概率与期望单元测试
 baseline/
   check_baseline.py         基线检查器
   build_baseline.py         新基线生成器
@@ -114,7 +119,8 @@ python3 fetch_draws.py --by-year --sleep 0.3   # 按年扫描，显式核对每�
 
 脚本特性：分页抓取、每页限速、失败指数退避重试、单页超时、逐条校验
 （期号 7 位且唯一、6 红不重复且 1..33、蓝球 1..16）、先写候选文件
-`draws_fetched.csv` 再合并去重。合并时**不覆盖已有记录**：原有 43 期按号码内容
+`draws_fetched.csv` 再合并去重；同时把各期各奖级的中奖注数与单注奖金落盘到
+`prizes.csv`，供第 6 节期望计算使用。合并时**不覆盖已有记录**：原有 43 期按号码内容
 全部保留，并对应到真实期号。
 
 > **数据可用性（2026-12 实测）**：该公开接口最多返回 **2101 期（2013-01 至今）**；
@@ -178,7 +184,34 @@ python3 fetch_draws.py --by-year --sleep 0.3   # 按年扫描，显式核对每�
 
 ---
 
-## 6. 基线与新旧对照
+## 6. 概率与期望计算器
+
+```bash
+python3 prob_calc.py --from-generator --count 5           # 直接算生成器的注
+python3 prob_calc.py --tickets "01 02 03 04 05 06 + 07"   # 单注
+python3 prob_calc.py --file tickets.txt                    # 批量（兼容生成结果行）
+python3 -m unittest discover -s tests -v                   # 单元测试
+```
+
+- 精确概率：六个奖级用组合数学给出分数与小数。样本空间 C(33,6)×16 = 17,721,088。
+- **任意两注的六个奖级概率完全相同**——概率只由规则决定，与选号无关；已写成测试
+  `tests/test_probability.py::test_any_two_tickets_identical`。
+- 期望回报：三~六等奖按 3000/200/10/5 元精确计算；一、二等奖用 `prizes.csv` 里
+  真实单注奖金均值估算，取不到时退回假设值（一等奖 500 万、二等奖 15 万），
+  输出中标注「估算 / 假设」，不与事实混用。
+
+关键数字（基于 2101 期历史均值）：
+
+| 指标 | 数值 |
+|---|---|
+| 总中奖率 | 6.709453%（1,188,988 / 17,721,088） |
+| 固定奖返还 | 0.4863 元/注 |
+| 期望回报 | 1.0832 元/注（返还率 54.16%） |
+| 每注期望亏损 | 0.9168 元/注（投注 2 元） |
+
+> 期望值随浮动奖金额波动，上表为按当前 `prizes.csv` 历史均值的估算，不是保证收益。
+
+## 7. 基线与新旧对照
 
 | 指标 | 旧基线 v1（7 / 9 / 关闭去重） | 新基线 v2（9 / 10 / 开启去重） |
 |---|---|---|
@@ -196,7 +229,7 @@ python3 fetch_draws.py --by-year --sleep 0.3   # 按年扫描，显式核对每�
 
 ---
 
-## 7. 回测层
+## 8. 回测层
 
 `ssq/backtest.py` 提供：
 
@@ -213,7 +246,7 @@ print(rep.z, rep.hit_dist, rep.expected)
 
 ---
 
-## 8. 常见问题
+## 9. 常见问题
 
 - **改了 `min_hot` 但输出还是 3/2/1？** 采样配额也锁在 3/2/1，属双重锁死；只改校验
   区间即可触发配额抖动（见 §4.1）。

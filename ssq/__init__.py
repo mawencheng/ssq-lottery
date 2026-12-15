@@ -7,4 +7,5 @@
     config/constraints/features -> report
 """
 __all__ = ["config", "data", "features", "metrics", "constraints",
-           "sampler", "scoring", "generator", "backtest", "report"]
+           "sampler", "scoring", "generator", "backtest", "report",
+           "probability", "ev"]

@@ -109,6 +109,28 @@ def parse_record(rec):
     return tuple(sorted(reds)), blue
 
 
+def parse_prizes(rec):
+    """解析单期各奖级：返回 [(level, winners, prize), ...]，无法解析的字段记 None。"""
+    out = []
+    for g in rec.get("prizegrades") or []:
+        try:
+            level = int(g.get("type"))
+        except (TypeError, ValueError):
+            continue
+        if level not in (1, 2, 3, 4, 5, 6):
+            continue
+        try:
+            winners = int(g.get("typenum"))
+        except (TypeError, ValueError):
+            winners = None
+        try:
+            prize = int(g.get("typemoney"))
+        except (TypeError, ValueError):
+            prize = None
+        out.append((level, winners, prize))
+    return out
+
+
 def read_existing(path):
     """读现有 draws.csv（period,red1..red6,blue），返回 [(period_str, reds, blue)]。"""
     if not os.path.exists(path):
@@ -131,6 +153,30 @@ def write_csv(path, rows):
         w.writerow(["period", "red1", "red2", "red3", "red4", "red5", "red6", "blue"])
         for period, reds, blue in rows:
             w.writerow([period] + list(reds) + [blue])
+
+
+def write_prizes(path, rows):
+    with open(path, "w", encoding="utf-8", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["period", "level", "winners", "prize"])
+        for period, level, win, mon in rows:
+            w.writerow([period, level, "" if win is None else win, "" if mon is None else mon])
+
+
+def read_existing_prizes(path):
+    if not os.path.exists(path):
+        return []
+    out = []
+    with open(path, "r", encoding="utf-8-sig", newline="") as f:
+        reader = csv.reader(f)
+        next(reader, None)
+        for row in reader:
+            if len(row) < 4 or not row[0].strip():
+                continue
+            out.append((row[0].strip(), int(row[1]),
+                        int(row[2]) if row[2].strip() else None,
+                        int(row[3]) if row[3].strip() else None))
+    return out
 
 
 def merge(existing, fetched, verbose=True):
@@ -181,8 +227,8 @@ def merge(existing, fetched, verbose=True):
 
 
 def fetch_range(extra, page_size, timeout, retries, sleep, verbose=False):
-    """抓取一个筛选区间（如某一年）的全部分页。返回 (records, errors, total)。"""
-    recs, errors, total = [], [], 0
+    """抓取一个筛选区间（如某一年）的全部分页。返回 (records, errors, total, prizes)。"""
+    recs, errors, prizes, total = [], [], [], 0
     page = 1
     while True:
         data = fetch_page(page, page_size, timeout, retries, sleep, extra=extra, verbose=verbose)
@@ -198,18 +244,21 @@ def fetch_range(extra, page_size, timeout, retries, sleep, verbose=False):
                 errors.append((code, str(e)))
                 continue
             recs.append((code, reds, blue))
+            for level, win, mon in parse_prizes(rec):
+                prizes.append((code, level, win, mon))
         page_num = int(data.get("pageNum") or page)
         if page >= page_num:
             break
         page += 1
         time.sleep(sleep)
-    return recs, errors, total
+    return recs, errors, total, prizes
 
 
 def main():
     ap = argparse.ArgumentParser(description="抓取双色球全量历史开奖")
     ap.add_argument("--out", default=os.path.join(HERE, "draws.csv"))
     ap.add_argument("--candidate", default=os.path.join(HERE, "draws_fetched.csv"))
+    ap.add_argument("--prizes-out", default=os.path.join(HERE, "prizes.csv"))
     ap.add_argument("--backup", default=os.path.join(HERE, "baseline", "draws_43.csv"))
     ap.add_argument("--page-size", type=int, default=30)
     ap.add_argument("--sleep", type=float, default=0.5, help="每页间隔秒数（限速）")
@@ -226,15 +275,16 @@ def main():
     print(f"接口：{API}")
     print(f"分页 pageSize={a.page_size}｜限速 {a.sleep}s/页｜重试 {a.retries}｜超时 {a.timeout}s")
 
-    records, errors = [], []
+    records, errors, prizes = [], [], []
     if a.by_year:
         until = a.until_year or time.localtime().tm_year
         print(f"按年扫描 {a.since_year}–{until}（官网公开接口自 2013 年起有数据）")
         for year in range(a.since_year, until + 1):
             extra = {"dayStart": f"{year}-01-01", "dayEnd": f"{year}-12-31"}
-            recs, errs, total = fetch_range(extra, a.page_size, a.timeout, a.retries, a.sleep)
+            recs, errs, total, prz = fetch_range(extra, a.page_size, a.timeout, a.retries, a.sleep)
             errors.extend(errs)
             records.extend(recs)
+            prizes.extend(prz)
             print(f"  {year}: 接口 total={total}，有效 {len(recs)} 期", flush=True)
     else:
         first = fetch_page(1, a.page_size, a.timeout, a.retries, a.sleep)
@@ -256,6 +306,8 @@ def main():
                     errors.append((code, str(e)))
                     continue
                 records.append((code, reds, blue))
+                for level, win, mon in parse_prizes(rec):
+                    prizes.append((code, level, win, mon))
             if pno % 10 == 0 or pno == pages:
                 print(f"  进度 {pno}/{pages} 页，累计有效 {len(records)} 期", flush=True)
             if pno < pages:
@@ -274,6 +326,17 @@ def main():
 
     write_csv(a.candidate, uniq)
     print(f"候选文件：{a.candidate}（{len(uniq)} 期）")
+
+    # 奖级信息（中奖注数 + 单注奖金）合并去重，按期号+奖级
+    pm = {}
+    for row in read_existing_prizes(a.prizes_out):
+        pm[(row[0], row[1])] = row
+    for row in prizes:
+        pm[(row[0], row[1])] = row
+    prows = sorted(pm.values(), key=lambda r: (int(r[0]), r[1]))
+    if prows:
+        write_prizes(a.prizes_out, prows)
+        print(f"奖级文件：{a.prizes_out}（{len(prows)} 条，覆盖 {len({r[0] for r in prows})} 期）")
 
     if errors:
         print(f"校验失败 {len(errors)} 条：")
