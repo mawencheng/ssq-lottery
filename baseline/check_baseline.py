@@ -26,8 +26,7 @@ import contextlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_BASELINE = os.path.join(HERE, "ssq_baseline_seed20241214.json")
-DEFAULT_SOURCE = ("/workspace/.attachments/file_v8d-wkck8j4wh1-386111fc/"
-                  "file_v8d-wkck8j4wh1_ssq_last_last.py")
+DEFAULT_SOURCE = os.path.join(os.path.dirname(HERE), "ssq_last_last_orig.py")
 ORDER = ["RED_ODD_EVEN", "RED_ZONE", "RED_REPEAT", "RED_CONSEC", "RED_SUM",
          "RED_AC", "RED_SINGLE_MISS", "RED_HWC", "RED_HIGH_FREQ"]
 
@@ -214,13 +213,21 @@ def check(baseline, snap, verbose=True):
     else:
         r.add("PASS", "规模", f"n={n}")
 
-    # 1. 结构性：冷热构成必须恒为 3/2/1
-    want = th["structural"]["hwc_must_equal"]
-    bad = {k: v for k, v in snap["hwc_dist"].items() if k != want}
-    if bad:
-        r.add("FAIL", "冷热构成", f"出现非 {want} 的注：{bad}（应恒为 {want}）")
+    # 1. 结构性：冷热构成必须落在允许集合（v1/v2 为单一 3-2-1；v3 为区间内全部组合）
+    allowed = th["structural"].get("hwc_allowed")
+    want = th["structural"].get("hwc_must_equal")
+    if allowed:
+        bad = {k: v for k, v in snap["hwc_dist"].items() if k not in allowed}
+        if bad:
+            r.add("FAIL", "冷热构成", f"出现不允许的构成：{bad}（允许 {allowed}）")
+        else:
+            r.add("PASS", "冷热构成", f"全部落在允许集合 {allowed}")
     else:
-        r.add("PASS", "冷热构成", f"100% 为 {want}")
+        bad = {k: v for k, v in snap["hwc_dist"].items() if k != want}
+        if bad:
+            r.add("FAIL", "冷热构成", f"出现非 {want} 的注：{bad}（应恒为 {want}）")
+        else:
+            r.add("PASS", "冷热构成", f"100% 为 {want}")
 
     # 2. 红球逐号 3σ/4σ
     zb = th["red_per_number"]

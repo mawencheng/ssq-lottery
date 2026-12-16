@@ -32,18 +32,60 @@ def load_pattern_skill():
 
 
 PATTERN_SKILL = load_pattern_skill()
+PATTERN_MODE = "skill" if PATTERN_SKILL is not None else "builtin"
+
+
+def builtin_pattern_hits(red: Sequence[int]) -> List[dict]:
+    """技能不可用时的内置形态判定（与 mass_components 需要的字段对齐）。
+
+    只覆盖打分用到的四类：连号、同尾、等差、对称（对称由 mass_components 直接算）。
+    结果不依赖外部技能，保证 z 值可在任何环境复现。
+    """
+    b = sorted(int(x) for x in red)
+    hits: List[dict] = []
+    # 连号：每个长度 >=2 的连续段
+    run = [b[0]] if b else []
+    for x in b[1:]:
+        if x == run[-1] + 1:
+            run.append(x)
+        else:
+            if len(run) >= 2:
+                hits.append({"family": "consecutive", "params": {"length": len(run)}})
+            run = [x]
+    if len(run) >= 2:
+        hits.append({"family": "consecutive", "params": {"length": len(run)}})
+    # 同尾：个位相同的号成组，pairs=C(k,2)
+    tails: Dict[int, List[int]] = {}
+    for x in b:
+        tails.setdefault(x % 10, []).append(x)
+    for group in tails.values():
+        if len(group) >= 2:
+            hits.append({"family": "tail_group",
+                         "params": {"pairs": len(group) * (len(group) - 1) // 2,
+                                    "size": len(group)}})
+    # 等差三元组（d>=1；打分只统计 d>=2）
+    for i in range(len(b)):
+        for j in range(i + 1, len(b)):
+            for k in range(j + 1, len(b)):
+                d = b[j] - b[i]
+                if d >= 1 and b[k] - b[j] == d:
+                    hits.append({"family": "ap3", "params": {"d": d,
+                                                             "triple": (b[i], b[j], b[k])}})
+    return hits
+
+
+def pattern_hits(red: Sequence[int]) -> List[dict]:
+    """优先复用团队形态技能；技能不可用时走内置实现（不伪造、不静默归零）。"""
+    if PATTERN_SKILL is not None:
+        return PATTERN_SKILL.analyze(list(red))["hits"]
+    return builtin_pattern_hits(red)
+
 
 MASS_WEIGHTS = {
     "birth31": 0.20, "birth12": 0.15, "small": 0.14,
     "consec": 0.12, "tail": 0.10, "ap": 0.06, "sym": 0.07,
     "sum_mid": 0.12, "blue_small": 0.04,
 }
-
-
-def pattern_hits(red: Sequence[int]) -> List[dict]:
-    if PATTERN_SKILL is None:
-        return []
-    return PATTERN_SKILL.analyze(list(red))["hits"]
 
 
 def mass_components(red: Sequence[int], blue: int) -> Dict[str, float]:
@@ -138,20 +180,27 @@ def weighted_sample(items: List[Tuple[float, ...]], k: int, rng: random.Random,
 
 def mass_baseline(cfg: Config, ctx: ConstraintContext, *, n: int = 5000,
                   seed: int = 20241214) -> Tuple[float, float, int]:
-    """均匀随机合法注的大众度均值/标准差（对照组）。"""
+    """同采样分布的均匀随机合法注大众度均值/标准差（对照组）。
+
+    与生成层共用配额抖动：区间锁死时退化为固定配额，区间放宽时逐注抖动。
+    """
+    from .sampler import effective_hwc_config, resolve_quota
+
     cfg = cfg.resolve()
     rng = random.Random(seed)
     pools = (ctx.profile.hot, ctx.profile.warm, ctx.profile.cold)
-    q = cfg.quota
-    preds = build_red_predicates(cfg)
+    eff_cfg, _reason = effective_hwc_config(cfg, pools)
+    caps = tuple(len(p) for p in pools)
+    preds = build_red_predicates(eff_cfg)
     blues = valid_blues(cfg) or [8]
     vals: List[float] = []
     tries = 0
     while len(vals) < n and tries < n * 60:
         tries += 1
-        red = tuple(sorted(rng.sample(list(pools[0]), q.hot)
-                           + rng.sample(list(pools[1]), q.warm)
-                           + rng.sample(list(pools[2]), q.cold)))
+        qh, qw, qc = resolve_quota(eff_cfg, rng, caps)
+        red = tuple(sorted(rng.sample(list(pools[0]), qh)
+                           + rng.sample(list(pools[1]), qw)
+                           + rng.sample(list(pools[2]), qc)))
         if check_red(red, ctx, preds) is None:
             vals.append(mass_score(red, rng.choice(blues))[0])
     if not vals:

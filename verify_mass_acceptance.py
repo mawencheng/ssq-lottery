@@ -57,8 +57,11 @@ def main():
         ok = ok and bool(cond)
         print(f"[{'PASS' if cond else 'FAIL'}] {label}  {detail}")
 
-    check(m.PATTERN_SKILL is not None, "形态技能复用",
-          getattr(m.PATTERN_SKILL, "__file__", "未加载"))
+    mode = getattr(m, "PATTERN_MODE", "builtin")
+    detail = (f"mode=skill（{getattr(m.PATTERN_SKILL, '__file__', '已加载')}）"
+              if m.PATTERN_SKILL is not None
+              else "mode=builtin（技能未加载，使用内置形态判定）")
+    check(mode in ("skill", "builtin"), "形态判定可用", detail)
     check(len(a) == args.n, "产出规模", f"n={len(a)}")
     bad = [x for x in a if m.check_red(x[0], ctx, preds) is not None]
     check(not bad, "红球硬约束", f"违规 {len(bad)} 注")

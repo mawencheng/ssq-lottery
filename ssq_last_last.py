@@ -13,10 +13,10 @@
     ssq/features.py     特征层（遗漏/冷热池/高频）
     ssq/metrics.py      指标层（AC/奇偶/三区/重号/连号/冷热构成）
     ssq/constraints.py  约束层（谓词 + 拒绝计数）
-    ssq/sampler.py      采样层（配额/全局/枚举）
+    ssq/sampler.py      采样层（配额/配额抖动/全局/枚举）
     ssq/scoring.py      打分层（大众度，软排序）
     ssq/generator.py    生成层（生成循环 + 软排序生成）
-    ssq/backtest.py     回测层（超几何基线 + 滚动回测）
+    ssq/backtest.py     回测层（超几何基线 + walk-forward + 随机基线 + CSV）
     ssq/report.py       报表层（启动自检 + 统计 + 大众度表）
 """
 import os
@@ -40,12 +40,12 @@ from ssq.metrics import count_zone as _count_zone  # noqa: E402
 from ssq.constraints import (Check, ConstraintContext, RejectCounter,  # noqa: E402
                              RED_CODES, build_red_predicates, check_red,
                              explain_red, valid_blues)
-from ssq.sampler import (Exhausted, PoolShortage, QuotaSampler,  # noqa: E402
-                         enumerate_space)
+from ssq.sampler import (Exhausted, PoolShortage, QuotaInfeasible,  # noqa: E402
+                         QuotaSampler, enumerate_space, resolve_quota)
 from ssq.generator import (GenerationResult, NoValidBlue, build_context,  # noqa: E402
                            generate, generate_scored)
-from ssq.scoring import (PATTERN_SKILL, mass_components, mass_score,  # noqa: E402
-                         mass_baseline, pick_blue)
+from ssq.scoring import (PATTERN_MODE, PATTERN_SKILL, mass_components,  # noqa: E402
+                         mass_score, mass_baseline, pick_blue)
 from ssq.report import (ConfigIssue, audit, render_mass_table,  # noqa: E402
                         stat_recent_report)
 from ssq.backtest import BacktestReport, PeriodResult, hypergeom_pmf, run_backtest  # noqa: E402
@@ -70,10 +70,13 @@ show_recent_cnt: int = 43        # 报表/冷热池/高频号统计窗口：取�
 
 # ====================== 二、可调参数区（全部带说明） ======================
 # -------- 红球奇偶 --------
-min_odd: int = 2        # 6个红球里最少几个奇数
-max_odd: int = 4        # 最多几个奇数
-min_even: int = 2       # 最少几个偶数
-max_even: int = 4       # 最多几个偶数
+# 边界依据：全量 2101 期（2013–2026）奇偶比只出现 1:5~5:1，0:6 / 6:0 从未出现；
+#           1–5 覆盖 97.96% 历史期，仍排除“全奇/全偶”这类极端形态。
+#           复核频率：每年或每 300 期复核一次。
+min_odd: int = 1        # 6个红球里最少几个奇数
+max_odd: int = 5        # 最多几个奇数
+min_even: int = 1       # 最少几个偶数
+max_even: int = 5       # 最多几个偶数
 
 # -------- 红球三区 --------
 zone1_range = (1, 11)   # 一区范围
@@ -87,13 +90,20 @@ min_repeat: int = 0     # 与上期红球重复的最少个数
 max_repeat: int = 2     # 与上期红球重复的最多个数
 
 # -------- 连号 --------
+# 边界依据：全量 2101 期；连号组数最多 3 组、最长 3 连（3 连及以上历史占比 <2%，
+#           且 4 连及以上从未出现）；(组数,最长) <= (3,3) 覆盖 98.93% 历史期。
+#           复核频率：每年或每 300 期复核一次。
 allow_consecutive: bool = True  # 是否允许连号；False=完全禁止任何连号
-max_consec_group: int = 2       # 最多几组连号；05-06算1组
-max_consec_len: int = 2         # 最长连号长度；2=只允许两连，禁止三连/四连
+max_consec_group: int = 3       # 最多几组连号；05-06算1组
+max_consec_len: int = 3         # 最长连号长度；3=允许三连，禁止四连及以上
 
 # -------- 和值 --------
-min_sum: int = 60       # 6个红球和值下限
-max_sum: int = 130      # 和值上限
+# 边界依据：全量 2101 期和值分位 2.5%/50%/97.5% = 59/101/141，最大 172；
+#           40–150 覆盖 99.4% 历史期，仅排除极端小和值/大和值。
+#           43 期窗口的最大和值只有 141，不能用来定硬边界，故用全量。
+#           复核频率：每年或每 300 期复核一次。
+min_sum: int = 40       # 6个红球和值下限
+max_sum: int = 150      # 和值上限
 
 # -------- AC值（号码离散度，带开关） --------
 enable_ac_filter: bool = True  # True=开启AC过滤；False=不算AC、不校验
@@ -103,14 +113,21 @@ ac_max: int = 10                # AC允许上限；注释本意是“只排除�
                                 #     新版默认 10，只排 AC<6 的扎堆注。代价：合法空间 +12.0%。
 
 # -------- 红球冷热遗漏（校验层：生成完一注必须满足，否则丢弃） --------
+# 边界依据：冷热池仍用最近 43 期（与报表窗口一致，不影响历史分布口径）；
+#           允许区间参考 300 期与全量 2101 期复核结果：热 1–6 / 温 0–4 / 冷 0–3
+#           覆盖 98.6% 的走查期（43 期口径）。
+#           复核频率：每季度复核一次，且当区间覆盖率跌破 90% 时才调整。
 hot_threshold: int = 3          # 遗漏<=3 算热号（上期刚出的遗漏为0）
 warm_threshold: int = 8         # 3<遗漏<=8 算温号；>8 算冷号
-min_hot: int = 3                # 一注红球最少热号个数（=3 锁死）
-max_hot: int = 3                # 一注红球最多热号个数（=3 锁死）
-min_warm: int = 2               # 一注红球最少温号个数（=2 锁死）
-max_warm: int = 2               # 一注红球最多温号个数（=2 锁死）
-min_cold: int = 1               # 一注红球最少冷号个数（=1 锁死）
-max_cold: int = 1               # 一注红球最多冷号个数（=1 锁死）
+min_hot: int = 1                # 一注红球最少热号个数（区间下限）
+max_hot: int = 6                # 一注红球最多热号个数（区间上限）
+min_warm: int = 0               # 一注红球最少温号个数
+max_warm: int = 4               # 一注红球最多温号个数
+min_cold: int = 0               # 一注红球最少冷号个数；0=允许全热/全温（冷池为空时自动可行）
+max_cold: int = 3               # 一注红球最多冷号个数
+                                # 注：区间不锁死时，采样层按“配额抖动”在区间内逐注抽配额；
+                                #     A/B 回测（4 seed / 24696 注）显示中奖率无显著差异，
+                                #     冷热构成覆盖随区间放宽从 2 种升到 8 种，故保留区间方案。
 min_single_miss: int = 0        # 单个号码允许的最小遗漏
 max_single_miss: int = miss_cap # 单个号码允许的最大遗漏
                                 # 注：遗漏值本身已按 miss_cap 封顶，因此“<=miss_cap”恒真、永不产生过滤；
@@ -127,11 +144,11 @@ min_need_high_freq_num = 1              # 每注红球至少包含几个高频�
 
 # -------- 冷热池定向采样（采样层：尽量按配额取号，失败自动降级） --------
 enable_hotpool_sample: bool = True     # True=从热/温/冷三个池子按配额抽号；False=全局随机
-sample_take_hot = 3                     # 从热池抽几个（与校验层 3热 对齐）
-sample_take_warm = 2                    # 从温池抽几个（与校验层 2温 对齐）
-sample_take_cold = 1                    # 从冷池抽几个（与校验层 1冷 对齐）
-# 注意：三者之和必须=6；若某池号码不足配额，本次定向采样放弃，自动降级全局随机
-#       配额写错（和≠6、或落在 min_/max_ 区间之外）会直接抛 ConfigError，不再静默降级。
+sample_take_hot = 3                     # nominal 热池配额（区间抖动时的基准，不必等于 min/max）
+sample_take_warm = 2                    # nominal 温池配额
+sample_take_cold = 1                    # nominal 冷池配额
+# 注意：三者之和必须=6，且必须落在 min_/max_ 区间内，否则抛 ConfigError。
+#       区间放宽时采样层按组合数加权抖动；冷池为空等不可行场景会运行期放宽配额。
 
 # -------- 蓝球（1~16） --------
 blue_min: int = 1
@@ -264,47 +281,18 @@ def check_one_ticket_red(red, miss_map, last_red, high_freq_set):
     return check_red(red, ctx, _GATE_CACHE["preds"]) is None
 
 
-def _resolve_quota_sample(rng=None):
-    """把参数区配额解析为本次要抽的 (热,温,冷)；区间放宽时启用配额抖动。"""
-    rand = rng if rng is not None else random
-    base = (int(sample_take_hot), int(sample_take_warm), int(sample_take_cold))
-    if sum(base) != 6:
-        raise ConfigError("QUOTA_SUM",
-                          {"hot": base[0], "warm": base[1], "cold": base[2], "total": sum(base)},
-                          f"sample_take_* 之和必须=6，当前 {base[0]}+{base[1]}+{base[2]}={sum(base)}")
-    for pool, qv, lo, hi in (("hot", base[0], min_hot, max_hot),
-                             ("warm", base[1], min_warm, max_warm),
-                             ("cold", base[2], min_cold, max_cold)):
-        if not (lo <= qv <= hi):
-            raise ConfigError("QUOTA_MISMATCH",
-                              {"pool": pool, "quota": qv, "min": lo, "max": hi},
-                              f"采样配额 {pool}={qv} 不在校验区间 [{lo},{hi}] 内")
-    locked = (min_hot == max_hot == base[0]
-              and min_warm == max_warm == base[1]
-              and min_cold == max_cold == base[2])
-    if locked:
-        return base
-    for _ in range(200):
-        lo_h, hi_h = max(min_hot, 0), min(max_hot, 6 - min_warm - min_cold)
-        if lo_h > hi_h:
-            break
-        qh = rand.randint(lo_h, hi_h)
-        lo_w, hi_w = max(min_warm, 0), min(max_warm, 6 - qh - min_cold)
-        if lo_w > hi_w:
-            continue
-        qw = rand.randint(lo_w, hi_w)
-        qc = 6 - qh - qw
-        if min_cold <= qc <= max_cold:
-            return qh, qw, qc
-    raise ConfigError("QUOTA_INFEASIBLE",
-                      {"hot": (min_hot, max_hot), "warm": (min_warm, max_warm),
-                       "cold": (min_cold, max_cold)},
-                      "冷热校验区间无法凑出总数=6 的配额，请调整 min_/max_ 区间")
+def _resolve_quota_sample(rng=None, pool_sizes=None):
+    """把参数区配额解析为本次要抽的 (热,温,冷)；区间放宽时启用配额抖动。
+
+    实现已收敛到 ssq.sampler.resolve_quota，旧入口只做参数区适配。
+    """
+    return resolve_quota(config_from_globals(), rng, pool_sizes)
 
 
 def try_sample_from_pool(hot_pool, warm_pool, cold_pool):
     """按配额从三个池取号；配额写错抛 ConfigError，池不足抛 PoolShortage。"""
-    qh, qw, qc = _resolve_quota_sample()
+    qh, qw, qc = _resolve_quota_sample(
+        pool_sizes=(len(hot_pool), len(warm_pool), len(cold_pool)))
     if len(hot_pool) < qh:
         raise PoolShortage("hot", qh, len(hot_pool))
     if len(warm_pool) < qw:
@@ -338,7 +326,7 @@ def generate_tickets(red_miss, blue_miss, last_red, high_freq_set):
                 red = try_sample_from_pool(hot_pool, warm_pool, cold_pool)
             except ConfigError:
                 raise
-            except PoolShortage:
+            except (PoolShortage, QuotaInfeasible):
                 red = None
             if red is None:
                 red = random.sample(range(1, 34), 6)
@@ -379,14 +367,19 @@ def generate_tickets_scored(red_miss, blue_miss, last_red, high_freq_set, *,
     if not blues:
         print("\n⚠️ 蓝球过滤条件过严：1~16 没有一个蓝球符合，请放宽 blue_* 参数！")
         return []
-    qh, qw, qc = _resolve_quota_sample(rng)
-    pool_ok = (len(hot_pool) >= qh and len(warm_pool) >= qw and len(cold_pool) >= qc)
-    if enable_hotpool_sample and not pool_ok:
-        print(f"\n💡提示：冷热池定向采样条件不足（热{len(hot_pool)}/温{len(warm_pool)}/冷{len(cold_pool)}，"
-              f"需{qh}/{qw}/{qc}），本次已自动降级为【全局随机采样】")
+    caps = (len(hot_pool), len(warm_pool), len(cold_pool))
+    pool_ok = True
+    if enable_hotpool_sample:
+        try:
+            _resolve_quota_sample(rng, caps)
+        except QuotaInfeasible:
+            pool_ok = False
+            print(f"\n💡提示：冷热池定向采样条件不足（热{len(hot_pool)}/温{len(warm_pool)}/"
+                  f"冷{len(cold_pool)}），本次已自动降级为【全局随机采样】")
 
     def draw_red():
         if enable_hotpool_sample and pool_ok:
+            qh, qw, qc = _resolve_quota_sample(rng, caps)
             return (rng.sample(hot_pool, qh) + rng.sample(warm_pool, qw)
                     + rng.sample(cold_pool, qc))
         return rng.sample(range(1, 34), 6)
