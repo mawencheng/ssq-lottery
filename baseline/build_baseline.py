@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""生成第三阶段基线：新默认值（冷热区间）快照 + 两个空间的精确期望。
+"""生成基线快照：当前默认值快照 + 两个空间的精确期望。
 
+v3 = 冷热区间 2-4/1-3/0-2、和值 60–130、连号 2 组/最长 2、奇偶 2–4；
+v4 = 方案 C（和值 40–150、连号 3 组/最长 3、冷热 1-6/0-4/0-3、奇偶 1–5）。
 与旧基线 schema 兼容（新增 hwc_allowed），供 check_baseline.py --baseline 使用。
-旧基线 ssq_baseline_seed20241214.json / _v2.json 不覆盖。
+旧基线 v1/v2/v3 不覆盖。
 
 用法：python3 baseline/build_baseline.py [--out ...] [--seed 20241214] [--n 50000]
 """
@@ -166,8 +168,9 @@ def build(module_path, out_path, seed, n_tickets):
         "seed": seed,
         "timezone": "Asia/Shanghai",
         "built_at": datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%dT%H:%M:%S%z"),
-        "note": "第三阶段默认值（冷热区间 2-4/1-3/0-2、高频阈值9 / AC上限10 / 去重开启）"
-                "下的新基线；v1/v2 保留不覆盖",
+        "note": "v4 默认值（方案 C：和值 40–150、连号 3 组/最长 3、冷热 1-6/0-4/0-3、"
+                "奇偶 1–5；高频阈值9 / AC 6–10 / 去重开启）下的新基线；"
+                "v1/v2/v3 保留不覆盖",
     }
     out = {
         "meta": meta,
@@ -191,8 +194,8 @@ def build(module_path, out_path, seed, n_tickets):
                                 "lo3": round(ar - 3 * se, 6), "hi3": round(ar + 3 * se, 6)},
             "sum_mean": {"expected": valid_part["sum_mean"], "tolerance": tol},
             "structural": structural,
-            "equivalence_note": "第三阶段基线：冷热区间2-4/1-3/0-2、高频阈值9、AC上限10、去重开启；"
-                                "v1/v2 保留用于历史对照",
+            "equivalence_note": "v4 基线（方案 C）：和值40–150、连号3组/最长3、冷热1-6/0-4/0-3、"
+                                "奇偶1–5、高频阈值9、AC 6–10、去重开启；v1/v2/v3 保留用于历史对照",
         },
     }
     with open(out_path, "w", encoding="utf-8") as f:
@@ -203,7 +206,7 @@ def build(module_path, out_path, seed, n_tickets):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--module", default=os.path.join(os.path.dirname(HERE), "ssq_last_last.py"))
-    ap.add_argument("--out", default=os.path.join(HERE, "ssq_baseline_seed20241214_v3.json"))
+    ap.add_argument("--out", default=os.path.join(HERE, "ssq_baseline_seed20241214_v4.json"))
     ap.add_argument("--seed", type=int, default=20241214)
     ap.add_argument("--n", type=int, default=50000)
     a = ap.parse_args()

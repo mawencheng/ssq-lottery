@@ -56,10 +56,10 @@ class Config:
     miss_cap: Optional[int] = None
     recent_window: int = 43
     # ---- 奇偶 ----
-    min_odd: int = 2
-    max_odd: int = 4
-    min_even: int = 2
-    max_even: int = 4
+    min_odd: int = 1
+    max_odd: int = 5
+    min_even: int = 1
+    max_even: int = 5
     # ---- 三区 ----
     zone_ranges: Tuple[Tuple[int, int], ...] = ((1, 11), (12, 22), (23, 33))
     min_zone_cnt: int = 0
@@ -68,10 +68,10 @@ class Config:
     min_repeat: int = 0
     max_repeat: int = 2
     allow_consecutive: bool = True
-    max_consec_group: int = 2
-    max_consec_len: int = 2
-    min_sum: int = 60
-    max_sum: int = 130
+    max_consec_group: int = 3
+    max_consec_len: int = 3
+    min_sum: int = 40
+    max_sum: int = 150
     # ---- AC ----
     enable_ac_filter: bool = True
     ac_min: int = 6
@@ -80,12 +80,12 @@ class Config:
     hot_threshold: int = 3
     warm_threshold: int = 8
     quota: Quota = field(default_factory=Quota)
-    min_hot: int = 2
-    max_hot: int = 4
-    min_warm: int = 1
-    max_warm: int = 3
+    min_hot: int = 1
+    max_hot: int = 6
+    min_warm: int = 0
+    max_warm: int = 4
     min_cold: int = 0
-    max_cold: int = 2
+    max_cold: int = 3
     min_single_miss: int = 0
     max_single_miss: Optional[int] = None
     # ---- 高频 ----
