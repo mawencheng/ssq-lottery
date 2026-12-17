@@ -4,6 +4,7 @@
 
 v3 = 冷热区间 2-4/1-3/0-2、和值 60–130、连号 2 组/最长 2、奇偶 2–4；
 v4 = 方案 C（和值 40–150、连号 3 组/最长 3、冷热 1-6/0-4/0-3、奇偶 1–5）。
+v5 = D1（在 C 基础上再放宽：AC 5–10、重号 0–3、三区每区 0–5）。
 与旧基线 schema 兼容（新增 hwc_allowed），供 check_baseline.py --baseline 使用。
 旧基线 v1/v2/v3 不覆盖。
 
@@ -168,9 +169,9 @@ def build(module_path, out_path, seed, n_tickets):
         "seed": seed,
         "timezone": "Asia/Shanghai",
         "built_at": datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%dT%H:%M:%S%z"),
-        "note": "v4 默认值（方案 C：和值 40–150、连号 3 组/最长 3、冷热 1-6/0-4/0-3、"
-                "奇偶 1–5；高频阈值9 / AC 6–10 / 去重开启）下的新基线；"
-                "v1/v2/v3 保留不覆盖",
+        "note": "v5 默认值（D1：和值 40–150、连号 3 组/最长 3、冷热 1-6/0-4/0-3、"
+                "奇偶 1–5；高频阈值9 / AC 5–10 / 重号 0–3 / 三区 0–5 / 去重开启）下的新基线；"
+                "v1/v2/v3/v4 保留不覆盖",
     }
     out = {
         "meta": meta,
@@ -194,8 +195,9 @@ def build(module_path, out_path, seed, n_tickets):
                                 "lo3": round(ar - 3 * se, 6), "hi3": round(ar + 3 * se, 6)},
             "sum_mean": {"expected": valid_part["sum_mean"], "tolerance": tol},
             "structural": structural,
-            "equivalence_note": "v4 基线（方案 C）：和值40–150、连号3组/最长3、冷热1-6/0-4/0-3、"
-                                "奇偶1–5、高频阈值9、AC 6–10、去重开启；v1/v2/v3 保留用于历史对照",
+            "equivalence_note": "v5 基线（D1）：和值40–150、连号3组/最长3、冷热1-6/0-4/0-3、"
+                                "奇偶1–5、高频阈值9、AC 5–10、重号0–3、三区0–5、去重开启；"
+                                "v1/v2/v3/v4 保留用于历史对照",
         },
     }
     with open(out_path, "w", encoding="utf-8") as f:
@@ -206,7 +208,7 @@ def build(module_path, out_path, seed, n_tickets):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--module", default=os.path.join(os.path.dirname(HERE), "ssq_last_last.py"))
-    ap.add_argument("--out", default=os.path.join(HERE, "ssq_baseline_seed20241214_v4.json"))
+    ap.add_argument("--out", default=os.path.join(HERE, "ssq_baseline_seed20241214_v5.json"))
     ap.add_argument("--seed", type=int, default=20241214)
     ap.add_argument("--n", type=int, default=50000)
     a = ap.parse_args()

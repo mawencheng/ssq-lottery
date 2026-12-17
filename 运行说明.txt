@@ -31,6 +31,7 @@
   python3 ab_backtest.py           # 冷热配额 A/B（硬 3/2/1 vs 区间 2-4/1-3/0-2，历史对照）
   python3 param_sweep.py           # 高频阈值 / AC 上限参数扫描
   python3 ab_dispersion.py         # 注间分散度 A/B（默认 vs 重合≤1 + 蓝球唯一）
+  python3 ab_d1.py                 # D1 覆盖口径 A/B（C vs D1：覆盖率/空间/熵/接受率/中奖率）
   输出：红球命中数分布、蓝球命中率、六奖级次数，并与同注数随机基线对比；
   结果落 CSV：backtest_out/（逐期明细、汇总、ab_summary.csv、ab_relax_summary.csv）。
   当前默认方案 C（2058 期 / 6174 注）：红球平均命中 1.0855（理论 1.0909，z=-0.49），
@@ -42,11 +43,18 @@
   注间分散度 A/B（2058 期 × 3 注 × 4 seed）：中奖率 6.370%→6.536%（Δ+0.166pp，各 seed
   |z|<0.9，不显著），注间平均重合 1.10→0.63、Jaccard 0.108→0.057，唯一率 99.75%→99.66%，
   接受率 0.776→0.472，0 注期数均为 0；参数 ticket_overlap_max / unique_blue 默认关闭。
+  D1 覆盖口径 A/B（2059 期 × 4 seed × 3 注）：联合覆盖 75.42%→86.60%（+11.17pp），
+  合法空间 813,051→932,460（占全空间 84.19%），形态熵 13.493→13.875，
+  接受率 0.7741→0.8795，中奖率 7.010%→7.026%（Δ+0.016pp，z=+0.07，p=0.944，不显著）。
+  当前默认 D1 = C + AC 5–10、重号 0–3、三区每区 0–5；有效硬约束 8 条
+  （RED_SINGLE_MISS 恒真、启动自检报 DEAD_FILTER），覆盖率是口径指标，不是中奖率提升。
 
 六、验收与测试
   python3 -m unittest discover -s tests -v
   python3 baseline/check_baseline.py --regen-legacy ./ssq_last_last.py \
-      --baseline baseline/ssq_baseline_seed20241214_v4.json      # 当前默认，应 PASS
+      --baseline baseline/ssq_baseline_seed20241214_v5.json      # 当前默认 D1，应 PASS
+  python3 baseline/check_baseline.py --regen-legacy ./ssq_last_last.py \
+      --baseline baseline/ssq_baseline_seed20241214_v4.json      # 方案 C 口径，预期 FAIL
   python3 baseline/check_baseline.py --regen-legacy ./ssq_last_last.py \
       --baseline baseline/ssq_baseline_seed20241214_v3.json      # 旧口径，预期 FAIL
   python3 verify_mass_acceptance.py

@@ -411,3 +411,86 @@ python3 baseline/check_baseline.py --regen-legacy ./ssq_last_last.py \
     --baseline baseline/ssq_baseline_seed20241214_v3.json   # 预期 FAIL
 python3 verify_mass_acceptance.py
 ```
+
+---
+
+# 双色球第四轮迭代测试报告（D1 覆盖口径）
+
+## 1. 概要
+
+在方案 C 基础上只放宽三条形态覆盖参数，其余 C 参数不变：
+
+| 参数 | C（v4） | D1（v5，当前默认） |
+|---|---|---|
+| `ac_min` / `ac_max` | 6 / 10 | **5 / 10** |
+| `min_repeat` / `max_repeat` | 0 / 2 | **0 / 3** |
+| `min_zone_cnt` / `max_zone_cnt` | 0 / 4 | **0 / 5** |
+| 和值 | 40–150 | 40–150（不变） |
+| 连号 | 最多 3 组 / 最长 3 | 不变 |
+| 冷热 | 热 1–6 / 温 0–4 / 冷 0–3 | 不变 |
+| 奇偶 | 奇 1–5 / 偶 1–5 | 不变 |
+| 高频 | 阈值 9、至少 1 个 | 不变 |
+| 单号遗漏 | `max_single_miss` 保持封顶（恒真） | 不变 |
+
+**有效硬约束 8 条**：`RED_ODD_EVEN / RED_ZONE / RED_REPEAT / RED_CONSEC / RED_SUM /
+RED_AC / RED_HWC / RED_HIGH_FREQ`。`RED_SINGLE_MISS` 因遗漏已封顶而恒真
+（启动自检报 `DEAD_FILTER`），不产生任何过滤，故不计入。
+
+## 2. 改动清单
+
+- `ssq_last_last.py` 参数区与 `ssq/config.py` 默认值同步为 D1（参数区仍是唯一权威来源）；
+- `tests/test_config_consistency.py` 更新为 D1 断言（含“其余 C 参数不变”守护）；
+- 新增 `tests/test_coverage_d1.py`：AC=5 通过 / AC=4 拒绝、重号 3 通过 / 4 拒绝、
+  三区 5 通过 / 6 拒绝、旧 C 口径反向验证；
+- `baseline/build_baseline.py` 默认输出改为 v5；新增 `ab_d1.py`。
+
+## 3. 测试结果
+
+```
+python3 -m unittest discover -s tests
+Ran 83 tests — OK        # 上一轮 77 + 本轮 D1 边界 6
+```
+
+基线（`baseline/check_baseline.py --regen-legacy ./ssq_last_last.py`）：
+
+| 基线 | 结果 |
+|---|---|
+| v5（D1，当前默认） | **PASS（fail=0, warn=0）**；合法空间 932,460，定向空间 1,077,681，快照接受率 0.8415 |
+| v4（方案 C） | **FAIL 9 项（预期）**，仅作历史对照 |
+| v3 / v2 / v1 | 保留不覆盖，均预期 FAIL |
+
+## 4. D1 A/B（2059 期 / 4 seed / 每期 3 注，`python3 ab_d1.py`）
+
+| 指标 | C | D1 |
+|---|---|---|
+| 8 条有效约束联合覆盖率 | 75.42% | **86.60%（+11.17pp）** |
+| 放宽 4 条联合覆盖 | 95.09% | 95.09% |
+| 合法空间 / 占 C(33,6) | 813,051 / 73.41% | **932,460 / 84.19%** |
+| 形态熵合计 | 13.493 | 13.875 |
+| 接受率 | 0.7741 | **0.8795** |
+| 中奖率 | 7.010% | 7.026%（Δ+0.016pp，z=+0.07，p=0.944） |
+| 唯一组合率 | 98.68% | 98.74% |
+| 0 注期数 | 0 | 0 |
+| 单条覆盖 AC / 重号 / 三区 | 89.07% / 94.46% / 96.99% | 94.95% / 99.51% / 99.85% |
+
+明细：`backtest_out/ab_d1_summary.csv`。
+
+## 5. 结论与口径说明
+
+- D1 的收益是**覆盖率与合法空间**：联合覆盖率 86.60%、合法空间 84.19%、接受率 0.8795；
+- **中奖率没有统计差异**（p=0.944）。覆盖率衡量的是“历史形态能否被生成器覆盖”，
+  是口径/质量指标，**不是中奖率提升**，因为开奖独立随机、单注概率由规则决定；
+- v4 基线保留，当前代码对 v4 预期 FAIL（口径已放宽），不要当作回归。
+
+## 6. 复现命令
+
+```bash
+python3 -m unittest discover -s tests
+python3 baseline/check_baseline.py --regen-legacy ./ssq_last_last.py \
+    --baseline baseline/ssq_baseline_seed20241214_v5.json      # PASS
+python3 baseline/check_baseline.py --regen-legacy ./ssq_last_last.py \
+    --baseline baseline/ssq_baseline_seed20241214_v4.json      # 预期 FAIL
+python3 baseline/build_baseline.py                             # 重建 v5
+python3 ab_d1.py                                               # C vs D1 A/B
+python3 ab_dispersion.py                                       # 注间分散度 A/B
+```

@@ -63,10 +63,10 @@ class Config:
     # ---- 三区 ----
     zone_ranges: Tuple[Tuple[int, int], ...] = ((1, 11), (12, 22), (23, 33))
     min_zone_cnt: int = 0
-    max_zone_cnt: int = 4
+    max_zone_cnt: int = 5
     # ---- 重号 / 连号 / 和值 ----
     min_repeat: int = 0
-    max_repeat: int = 2
+    max_repeat: int = 3
     allow_consecutive: bool = True
     max_consec_group: int = 3
     max_consec_len: int = 3
@@ -74,7 +74,7 @@ class Config:
     max_sum: int = 150
     # ---- AC ----
     enable_ac_filter: bool = True
-    ac_min: int = 6
+    ac_min: int = 5
     ac_max: int = 10
     # ---- 冷热 ----
     hot_threshold: int = 3

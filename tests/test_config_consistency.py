@@ -27,15 +27,15 @@ class TestParamConsistency(unittest.TestCase):
         self.assertEqual((cfg.min_cold, cfg.max_cold), (0, 3))
 
     def test_relaxed_bounds(self):
-        """方案 C 的硬边界（全量 2101 期定界），参数区与 Config 都必须一致。"""
+        """方案 D1 的硬边界：和值/连号/奇偶沿用 C，AC/重号/三区按 D1 放宽。"""
         cfg = app.config_from_globals()
         self.assertEqual((cfg.min_sum, cfg.max_sum), (40, 150))
         self.assertEqual((cfg.max_consec_group, cfg.max_consec_len), (3, 3))
         self.assertEqual((cfg.min_odd, cfg.max_odd), (1, 5))
         self.assertEqual((cfg.min_even, cfg.max_even), (1, 5))
-        self.assertEqual((cfg.min_zone_cnt, cfg.max_zone_cnt), (0, 4))
-        self.assertEqual((cfg.min_repeat, cfg.max_repeat), (0, 2))
-        self.assertEqual((cfg.ac_min, cfg.ac_max), (6, 10))
+        self.assertEqual((cfg.min_zone_cnt, cfg.max_zone_cnt), (0, 5))
+        self.assertEqual((cfg.min_repeat, cfg.max_repeat), (0, 3))
+        self.assertEqual((cfg.ac_min, cfg.ac_max), (5, 10))
         self.assertEqual(cfg.min_need_high_freq_num, 1)
 
     def test_hwc_ranges_can_sum_to_six(self):
