@@ -166,6 +166,12 @@ max_try_times: int = 10000     # 最大尝试次数，防死循环（是“尝�
 enable_dedupe: bool = True     # True=对红球组合去重（同一注不重复出现）；False=保留重复（旧行为）
                                # 代价：需要更多尝试次数才能凑满目标注数；上限=合法空间大小
 
+# -------- 注间分散度（默认关闭，保持旧行为） --------
+ticket_overlap_max = None      # 任意两注红球最多重合几个；1=最多重 1 个；None=不限制
+                               # 开启后每注生成时与已收注比较，超限就重试；
+                               # 连续失败达预算（max(20,10*k) 次）会自动降级，避免凑不满注数
+unique_blue: bool = False      # True=各注蓝球互不相同；可选蓝球少于注数时自动关闭
+
 # -------- 大众度模块（只降低分奖风险，不提高中奖率） --------
 enable_mass_module: bool = True    # True=按大众度加权抽号（偏向冷门组合）；False=纯随机
 mass_candidate_pool: int = 2000    # 候选池大小：先攒这么多合法注，再按大众度加权无放回抽
@@ -202,6 +208,7 @@ def config_from_globals() -> Config:
         blue_miss_min=blue_miss_min, blue_miss_max=blue_miss_max,
         generate_count=generate_count, max_try_times=max_try_times,
         dedupe=bool(enable_dedupe),
+        ticket_overlap_max=ticket_overlap_max, unique_blue=bool(unique_blue),
     ).resolve()
 
 

@@ -30,6 +30,7 @@
   python3 ab_relax.py              # 方案 C A/B（v3 默认 vs 方案 C，含 holdout 验证）
   python3 ab_backtest.py           # 冷热配额 A/B（硬 3/2/1 vs 区间 2-4/1-3/0-2，历史对照）
   python3 param_sweep.py           # 高频阈值 / AC 上限参数扫描
+  python3 ab_dispersion.py         # 注间分散度 A/B（默认 vs 重合≤1 + 蓝球唯一）
   输出：红球命中数分布、蓝球命中率、六奖级次数，并与同注数随机基线对比；
   结果落 CSV：backtest_out/（逐期明细、汇总、ab_summary.csv、ab_relax_summary.csv）。
   当前默认方案 C（2058 期 / 6174 注）：红球平均命中 1.0855（理论 1.0909，z=-0.49），
@@ -38,6 +39,9 @@
   方案 C A/B（4 seed / 24696 注）：中奖率 6.9323%→7.0052%（+0.07pp，z=+0.32，不显著），
   9 条全约束联合覆盖率 37.61%→75.41%，合法空间 445,273→845,156，形态熵 11.46→13.49，
   唯一组合率 98.18%→98.68%，接受率 0.5502→0.7741；holdout 2026144 在方案 C 下全部通过。
+  注间分散度 A/B（2058 期 × 3 注 × 4 seed）：中奖率 6.370%→6.536%（Δ+0.166pp，各 seed
+  |z|<0.9，不显著），注间平均重合 1.10→0.63、Jaccard 0.108→0.057，唯一率 99.75%→99.66%，
+  接受率 0.776→0.472，0 注期数均为 0；参数 ticket_overlap_max / unique_blue 默认关闭。
 
 六、验收与测试
   python3 -m unittest discover -s tests -v

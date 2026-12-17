@@ -106,6 +106,9 @@ class Config:
     max_try_times: int = 10000
     seed: Optional[int] = None
     dedupe: bool = True
+    # ---- 注间分散度（默认关闭，保持旧行为）----
+    ticket_overlap_max: Optional[int] = None   # 任意两注红球最多重合个数；None=不限制
+    unique_blue: bool = False                  # True=各注蓝球互不相同
     sampler: str = "quota"
     candidate_pool_size: int = 2000
     score_temperature: float = 1.0
@@ -133,6 +136,9 @@ class Config:
         if self.max_try_times <= 0:
             raise ConfigError("BUDGET_NONPOSITIVE", {"max_try_times": self.max_try_times},
                               "max_try_times 必须为正整数")
+        if self.ticket_overlap_max is not None and not (0 <= self.ticket_overlap_max <= 6):
+            raise ConfigError("OVERLAP_RANGE", {"ticket_overlap_max": self.ticket_overlap_max},
+                              "ticket_overlap_max 必须在 0~6 之间（None=不限制）")
         for name, lo, hi in (("odd", self.min_odd, self.max_odd),
                              ("even", self.min_even, self.max_even)):
             if lo > hi:

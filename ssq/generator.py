@@ -18,6 +18,58 @@ class NoValidBlue(Exception):
     """蓝球过滤条件过严：1~16 没有一个满足。"""
 
 
+class _Dispersion:
+    """注间分散度约束：任意两注红球重合上限 + 蓝球唯一。
+
+    默认关闭（limit=None 且 unique=False）时不产生任何额外拒绝。
+    连续失败达到预算后自动降级为不限制，保证不会 0 注或死循环。
+    """
+
+    def __init__(self, cfg: Config, k: int, blues: Sequence[int],
+                 res: "GenerationResult"):
+        self.limit = cfg.ticket_overlap_max
+        self.unique = bool(cfg.unique_blue)
+        self.k = k
+        self.budget = max(20, 10 * max(1, k))
+        self.rejects = 0
+        if self.unique and len(blues) < k:
+            res.warnings.append(f"可选蓝球仅 {len(blues)} 个 < {k} 注，蓝球唯一约束不可行，已自动关闭")
+            res.dispersion_relaxed = True
+            self.unique = False
+        if self.limit == 0 and 6 * k > 33:
+            res.warnings.append(f"ticket_overlap_max=0 与 {k} 注（需 {6 * k} 个不同红球）不可行，已自动关闭")
+            res.dispersion_relaxed = True
+            self.limit = None
+
+    @property
+    def active(self) -> bool:
+        return self.limit is not None or self.unique
+
+    def ok(self, tickets: Sequence[Tuple[int, ...]], blues: Sequence[int],
+           red: Tuple[int, ...], blue: int) -> bool:
+        if not self.active:
+            return True
+        if self.limit is not None:
+            s = set(red)
+            for t in tickets:
+                if len(s & set(t)) > self.limit:
+                    return False
+        if self.unique and blue in blues:
+            return False
+        return True
+
+    def note_reject(self, res: "GenerationResult") -> None:
+        self.rejects += 1
+        res.dispersion_rejected += 1
+        if self.active and self.rejects >= self.budget:
+            res.warnings.append(
+                f"注间分散约束连续失败 {self.rejects} 次（预算 {self.budget}），"
+                f"已降级为不限制，避免凑不满 {self.k} 注")
+            res.dispersion_relaxed = True
+            res.fallbacks += 1
+            self.limit, self.unique = None, False
+
+
 @dataclass
 class GenerationResult:
     tickets: List[Tuple[int, ...]]
@@ -30,6 +82,8 @@ class GenerationResult:
     warnings: List[str] = field(default_factory=list)
     blues: List[int] = field(default_factory=list)
     hwc_relaxed: bool = False
+    dispersion_rejected: int = 0
+    dispersion_relaxed: bool = False
 
 
 def build_context(draws: Sequence[Draw], cfg: Config) -> ConstraintContext:
@@ -79,6 +133,7 @@ def generate(cfg: Config, ctx: ConstraintContext, *, k: Optional[int] = None,
     if scorer is not None:
         return _generate_scored(cfg, ctx, k, rng, res, counter, preds, sampler, scorer, blues)
 
+    disp = _Dispersion(eff_cfg, k, blues, res)
     seen = set()
     while len(res.tickets) < k and res.attempts < cfg.max_try_times:
         try:
@@ -103,8 +158,12 @@ def generate(cfg: Config, ctx: ConstraintContext, *, k: Optional[int] = None,
                 res.duplicates_removed += 1
                 continue
             seen.add(red)
+        blue = rng.choice(blues)
+        if not disp.ok(res.tickets, res.blues, red, blue):
+            disp.note_reject(res)
+            continue
         res.tickets.append(red)
-        res.blues.append(rng.choice(blues))
+        res.blues.append(blue)
 
     res.rejects = counter.snapshot()
     if res.attempts >= cfg.max_try_times and len(res.tickets) < k:
@@ -148,9 +207,29 @@ def _generate_scored(cfg, ctx, k, rng, res, counter, preds, sampler, scorer, blu
         sd = (sum((v - mu) ** 2 for v, _ in scored) / len(scored)) ** 0.5
         norm = [(((v - mu) / sd) if sd > 0 else 0.0, r) for v, r in scored]
         lam = -1.0 / max(1e-9, float(cfg.score_temperature))
-        for _z, red in weighted_sample(norm, min(k, len(norm)), rng, lam):
+        disp = _Dispersion(cfg, k, blues, res)
+        want = min(len(norm), k * 3 if disp.active else k)
+        pending: List[Tuple[int, ...]] = []
+        for _z, red in weighted_sample(norm, want, rng, lam):
+            blue = rng.choice(list(blues))
+            if disp.ok(res.tickets, res.blues, red, blue):
+                res.tickets.append(red)
+                res.blues.append(blue)
+            else:
+                disp.note_reject(res)
+                pending.append(red)
+            if len(res.tickets) >= k:
+                break
+        for red in pending:                  # 降级补齐：候选不够时放宽分散约束，保证注数
+            if len(res.tickets) >= k:
+                break
+            if red in res.tickets:
+                continue
             res.tickets.append(red)
             res.blues.append(rng.choice(list(blues)))
+            res.dispersion_relaxed = True
+        if res.dispersion_relaxed and disp.active:
+            res.warnings.append("候选池内可用注不足，已放宽注间分散约束补齐注数")
 
     res.rejects = counter.snapshot()
     if len(res.tickets) < k and res.attempts >= cfg.max_try_times and not res.exhausted:
