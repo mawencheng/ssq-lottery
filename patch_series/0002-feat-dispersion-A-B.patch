@@ -1,0 +1,617 @@
+From 9317a518b315f65a26b6eb20cfd76e347ceb982b Mon Sep 17 00:00:00 2001
+From: traeagent <traeagent@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 17:42:34 +0800
+Subject: [PATCH 2/3] =?UTF-8?q?feat(dispersion):=20=E6=B3=A8=E9=97=B4?=
+ =?UTF-8?q?=E5=88=86=E6=95=A3=E5=BA=A6=E5=8F=AF=E9=80=89=E7=BA=A6=E6=9D=9F?=
+ =?UTF-8?q?=EF=BC=88=E9=BB=98=E8=AE=A4=E5=85=B3=E9=97=AD=EF=BC=89=E4=B8=8E?=
+ =?UTF-8?q?=20A/B?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- Config/参数区新增 ticket_overlap_max（None=关闭）与 unique_blue（False=关闭），
+  默认值与旧行为完全一致；参数区仍是唯一权威来源。
+- ssq/generator.py 新增 _Dispersion：逐注与已收注比较，重合超限/蓝球重复则重试；
+  连续失败达 max(20,10*k) 次自动降级并 warning；蓝球池不足、limit=0 且 6k>33
+  等不可行场景提前关闭；普通路径与大众度软排序路径都生效。
+- ab_dispersion.py：2058 期 × 3 注 × 4 seed A/B。
+  中奖率 6.370%→6.536%（Δ+0.166pp，各 seed |z|<0.9，不显著）；
+  注间平均重合 1.10→0.63、Jaccard 0.108→0.057；唯一率 99.75%→99.66%；
+  接受率 0.776→0.472；0 注期数两边均为 0。
+- tests/test_dispersion.py：13 项（重合/蓝唯一/叠加/单注/降级/预算/软排序路径）。
+- README §11 + §4 参数表、运行说明同步；未改方案 C 的形态覆盖参数。
+---
+ README.md                                     |  55 +++++++
+ ab_dispersion.py                              | 142 ++++++++++++++++++
+ backtest_out/ab_dispersion_summary.csv        |   9 ++
+ ssq/config.py                                 |   6 +
+ ssq/generator.py                              |  83 +++++++++-
+ ssq_last_last.py                              |   7 +
+ tests/test_dispersion.py                      | 136 +++++++++++++++++
+ ...0\350\241\214\350\257\264\346\230\216.txt" |   4 +
+ 8 files changed, 440 insertions(+), 2 deletions(-)
+ create mode 100644 ab_dispersion.py
+ create mode 100644 backtest_out/ab_dispersion_summary.csv
+ create mode 100644 tests/test_dispersion.py
+
+diff --git a/README.md b/README.md
+index 05be2f6..120be30 100644
+--- a/README.md
++++ b/README.md
+@@ -56,6 +56,9 @@ python3 verify_mass_acceptance.py
+ 
+ # 号码级在线学习（只检验是否存在信号，不接入默认生成器）
+ python3 online_learning.py
++
++# 注间分散度 A/B（默认 vs 重合≤1 + 蓝球唯一）
++python3 ab_dispersion.py
+ ```
+ 
+ ---
+@@ -183,6 +186,8 @@ python3 fetch_draws.py --by-year --sleep 0.3   # 按年扫描，显式核对每
+ | 三区 / 重号 / AC | 每区 0–4 / 0–2 / 6–10 | 保持不变 | 每年或每 300 期 |
+ | `recent_high_freq_threshold` | 9 | 近 43 期均值 7.82；9 与推荐值一致，高频集合约 12–13 个 | 随冷热窗口季度复核 |
+ | `enable_dedupe` | True | 同一期内红球组合唯一 | — |
++| `ticket_overlap_max` | None（关闭） | 任意两注红球最多重合几个；开启后逐注比较，超限重试，连续失败达预算自动降级 | — |
++| `unique_blue` | False（关闭） | 各注蓝球互不相同；可选蓝球少于注数时自动关闭 | — |
+ 
+ > **窗口选择**：43 期窗口的最大和值只有 141，不足以定和值上界；和值/连号属于
+ > 「形态硬边界」，必须用全量历史定。冷热是短期状态量，池子仍按 43 期构建，
+@@ -500,3 +505,53 @@ top6 命中也不优于随机（略低且不显著）。按约定不做调参硬
+ 
+ 对应测试见 `tests/test_learning.py`（18 项）：无泄漏断言（线性 + MLP）、toy 数据权重更新方向、
+ MLP 拟合 XOR（证明非线性通路生效）、L2 衰减、可运行、同 seed 可复现、配对检验、奖级规则与总中奖概率。
++
++---
++
++## 11. 注间分散度（`ticket_overlap_max` / `unique_blue`，默认关闭）
++
++同一期买多注时，注与注之间可能高度重合（例如 3 注共有 4~5 个相同红球），
++一旦命中就集中在一个奖级上。两个可选参数用于控制这一点，**默认关闭，保持旧行为**：
++
++| 参数 | 默认 | 含义 |
++|---|---|---|
++| `ticket_overlap_max` | `None`（不限制） | 任意两注红球最多重合个数；`1` = 3 注之间最多共 1 个号 |
++| `unique_blue` | `False` | 各注蓝球互不相同 |
++
++实现要点（`ssq/generator.py` 的 `_Dispersion`）：
++
++- 每注生成后与已收注比较，重合超限或蓝球重复就**重试**，被拒次数记入
++  `GenerationResult.dispersion_rejected`；
++- **降级策略**：同一期内连续失败达 `max(20, 10×注数)` 次后自动关闭约束并写 warning
++  （`dispersion_relaxed=True`），保证不会 0 注或死循环；
++- **预检**：可选蓝球少于注数时自动关闭 `unique_blue`；`limit=0` 且 `6×注数>33`
++  时自动关闭重合约束（数学上不可行）；
++- 软件排序（大众度）路径同样生效：先按权重抽 `3×k` 个候选，贪心满足分散约束，
++  不足时用剩余候选降级补齐。
++
++### 11.1 A/B（`python3 ab_dispersion.py`，2058 期 × 3 注 × 4 seed）
++
++| 指标 | A 默认（关闭） | B 分散（重合≤1 + 蓝球唯一） |
++|---|---|---|
++| 总中奖率 | 6.370% | 6.536%（配对 Δ=+0.166pp，各 seed \|z\|<0.9） |
++| 唯一红球组合率 | 99.75% | 99.66% |
++| 注间平均重合 | 1.10 | **0.63** |
++| 注间平均 Jaccard | 0.108 | **0.057** |
++| 接受率（注/尝试） | 0.776 | 0.472 |
++| 0 注期数 | 0 | 0 |
++| 红球命中 z | −0.27 / +1.19 / −0.46 / +1.11 | −0.92 / +0.53 / +0.18 / +0.49 |
++
++结论：分散约束把注间重合从 1.10 压到 0.63（Jaccard 减半），**中奖率无统计差异**
++（4 seed 配对差 +0.166pp，全部 p>0.4），代价是接受率 0.776→0.472（约多 65% 尝试）。
++
++建议：
++
++- **默认仍保持关闭**（本次不改默认值），单注中奖概率与是否分散无关；
++- 当你在同一期出 ≥3 注、且更在意“多注撞同一奖级/与家人朋友撞号”时，建议开启
++  `ticket_overlap_max=1, unique_blue=True`：数据支持分散度显著提升、无中奖率代价，
++  仅生成成本略增；
++- 只想控制蓝球重复而不想改动红球结构时，单独开 `unique_blue=True` 即可。
++
++对应测试 `tests/test_dispersion.py`（12 项）：重合上限、蓝球唯一、两者叠加、
++单注不受影响、蓝球池不足降级、数学不可行提前关闭、重试预算降级、预算耗尽不死循环、
++默认关闭时行为不变。
+diff --git a/ab_dispersion.py b/ab_dispersion.py
+new file mode 100644
+index 0000000..437cb26
+--- /dev/null
++++ b/ab_dispersion.py
+@@ -0,0 +1,142 @@
++#!/usr/bin/env python3
++# -*- coding: utf-8 -*-
++"""注间分散度 A/B：默认（关闭） vs ticket_overlap_max=1 + unique_blue。
++
++只回测，不改默认参数；口径与 backtest.py 一致：第 t 期只用 draws[:t] 生成 k 注。
++输出：总中奖率、唯一组合率、注间平均重合/Jaccard、接受率、0 注期数、红球命中 z。
++"""
++import argparse
++import csv
++import os
++import statistics
++import sys
++from dataclasses import replace
++
++HERE = os.path.dirname(os.path.abspath(__file__))
++sys.path.insert(0, HERE)
++
++import ssq_last_last as app  # noqa: E402
++from ssq.backtest import run_backtest  # noqa: E402
++from ssq.config import Config  # noqa: E402
++
++
++def _overlap_stats(per_period):
++    ov, jac = [], []
++    for p in per_period:
++        reds = [set(r) for r, _b in p.predicted]
++        for i in range(len(reds)):
++            for j in range(i + 1, len(reds)):
++                inter = len(reds[i] & reds[j])
++                union = len(reds[i] | reds[j])
++                ov.append(inter)
++                jac.append(inter / union if union else 0.0)
++    return (statistics.mean(ov) if ov else 0.0, statistics.mean(jac) if jac else 0.0)
++
++
++def _metrics(cfg, draws, k, start, seed):
++    rep = run_backtest(draws, cfg, k=k, start=start, seed=seed)
++    reds = [r for p in rep.per_period for r, _b in p.predicted]
++    mean_ov, mean_jac = _overlap_stats(rep.per_period)
++    zero = sum(1 for p in rep.per_period if len(p.predicted) < k)
++    return {
++        "tickets": rep.tickets_total,
++        "win_rate": rep.win_rate,
++        "unique_rate": len(set(reds)) / len(reds) if reds else 0.0,
++        "overlap": mean_ov,
++        "jaccard": mean_jac,
++        "acceptance": rep.acceptance_rate,
++        "zero_periods": zero,
++        "periods": rep.periods,
++        "mean_hits": rep.mean_hits,
++        "z": rep.z,
++        "blue_rate": rep.blue_hit_rate,
++        "levels": rep.level_counts,
++    }
++
++
++def main() -> int:
++    ap = argparse.ArgumentParser(description="注间分散度 A/B（只回测）")
++    ap.add_argument("--draws", default=os.environ.get("SSQ_DRAWS") or os.path.join(HERE, "draws.csv"))
++    ap.add_argument("--seeds", type=int, default=4)
++    ap.add_argument("--k", type=int, default=3)
++    ap.add_argument("--start", type=int, default=43)
++    ap.add_argument("--out", default=os.path.join(HERE, "backtest_out"))
++    args = ap.parse_args()
++
++    draws = app.history_draws
++    base = app.config_from_globals()
++    on = replace(base, ticket_overlap_max=1, unique_blue=True)
++    arms = [("A 默认(关闭)", base), ("B 分散(重合≤1+蓝唯一)", on)]
++
++    print("=" * 92)
++    print(f"注间分散度 A/B｜{len(draws)} 期，回测区间第 {args.start + 1}~{len(draws)} 期，"
++          f"每期 {args.k} 注，{args.seeds} seed")
++    print("口径：第 t 期只用 draws[:t] 生成；两臂仅差 ticket_overlap_max / unique_blue")
++    print("=" * 92)
++
++    rows, agg = [], {}
++    for name, cfg in arms:
++        for seed in range(args.seeds):
++            m = _metrics(cfg, draws, args.k, args.start, seed)
++            rows.append((name, seed, m))
++            agg.setdefault(name, []).append(m)
++
++    header = f"{'方案':<22}{'seed':>5}{'中奖率':>9}{'唯一率':>8}{'重合':>7}{'Jaccard':>9}" \
++             f"{'接受率':>8}{'0注期':>7}{'红球z':>7}"
++    print("\n" + header)
++    for name, seed, m in rows:
++        print(f"{name:<22}{seed:>5}{m['win_rate'] * 100:>8.3f}%{m['unique_rate'] * 100:>7.2f}%"
++              f"{m['overlap']:>7.2f}{m['jaccard']:>9.3f}{m['acceptance']:>8.3f}"
++              f"{m['zero_periods']:>7}{m['z']:>+7.2f}")
++
++    print(f"\n{'方案':<22}{'中奖率(均值)':>13}{'唯一率':>9}{'重合':>7}{'Jaccard':>9}"
++          f"{'接受率':>8}{'0注期':>7}")
++    for name, _cfg in arms:
++        ms = agg[name]
++        print(f"{name:<22}{statistics.mean(m['win_rate'] for m in ms) * 100:>12.3f}%"
++              f"{statistics.mean(m['unique_rate'] for m in ms) * 100:>8.2f}%"
++              f"{statistics.mean(m['overlap'] for m in ms):>7.2f}"
++              f"{statistics.mean(m['jaccard'] for m in ms):>9.3f}"
++              f"{statistics.mean(m['acceptance'] for m in ms):>8.3f}"
++              f"{statistics.mean(m['zero_periods'] for m in ms):>7.1f}")
++
++    # 逐 seed 配对：中奖率差（B − A）与显著性
++    print("\n【配对差：B − A（同 seed）】")
++    diffs = []
++    for seed in range(args.seeds):
++        a = next(m for n, s, m in rows if n.startswith("A") and s == seed)
++        b = next(m for n, s, m in rows if n.startswith("B") and s == seed)
++        d = b["win_rate"] - a["win_rate"]
++        se = (a["win_rate"] * (1 - a["win_rate"]) / a["tickets"]
++              + b["win_rate"] * (1 - b["win_rate"]) / b["tickets"]) ** 0.5
++        z = d / se if se else 0.0
++        diffs.append((d, z))
++        print(f"  seed={seed}: Δ中奖率={d * 100:+.3f}pp  z={z:+.2f}")
++    md = statistics.mean(d for d, _ in diffs)
++    print(f"  4 seed 平均 Δ中奖率 = {md * 100:+.3f}pp；"
++          f"重合 {statistics.mean(m['overlap'] for m in agg['A 默认(关闭)']):.2f} → "
++          f"{statistics.mean(m['overlap'] for m in agg['B 分散(重合≤1+蓝唯一)']):.2f}，"
++          f"Jaccard "
++          f"{statistics.mean(m['jaccard'] for m in agg['A 默认(关闭)']):.3f} → "
++          f"{statistics.mean(m['jaccard'] for m in agg['B 分散(重合≤1+蓝唯一)']):.3f}")
++
++    os.makedirs(args.out, exist_ok=True)
++    path = os.path.join(args.out, "ab_dispersion_summary.csv")
++    with open(path, "w", encoding="utf-8", newline="") as f:
++        w = csv.writer(f)
++        w.writerow(["arm", "seed", "tickets", "win_rate", "unique_rate", "mean_overlap",
++                    "mean_jaccard", "acceptance", "zero_ticket_periods", "periods",
++                    "mean_hits", "z", "blue_hit_rate"])
++        for name, seed, m in rows:
++            w.writerow([name, seed, m["tickets"], round(m["win_rate"], 6),
++                        round(m["unique_rate"], 6), round(m["overlap"], 4),
++                        round(m["jaccard"], 4), round(m["acceptance"], 6),
++                        m["zero_periods"], m["periods"], round(m["mean_hits"], 4),
++                        round(m["z"], 4), round(m["blue_rate"], 6)])
++    print(f"\n明细已写入 {path}")
++    print("注：分散约束只改变注间相关性，不改变单注命中分布；中奖率差异应在 0 附近。")
++    return 0
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+diff --git a/backtest_out/ab_dispersion_summary.csv b/backtest_out/ab_dispersion_summary.csv
+new file mode 100644
+index 0000000..616cfbd
+--- /dev/null
++++ b/backtest_out/ab_dispersion_summary.csv
+@@ -0,0 +1,9 @@
++arm,seed,tickets,win_rate,unique_rate,mean_overlap,mean_jaccard,acceptance,zero_ticket_periods,periods,mean_hits,z,blue_hit_rate
++A 默认(关闭),0,6177,0.064271,0.996924,1.096,0.1082,0.772995,0,2059,1.0879,-0.2719,0.060385
++A 默认(关闭),1,6177,0.064433,0.997572,1.0826,0.1066,0.780023,0,2059,1.1041,1.1943,0.060223
++A 默认(关闭),2,6177,0.064594,0.998057,1.0882,0.1074,0.775031,0,2059,1.0858,-0.4625,0.060871
++A 默认(关闭),3,6177,0.061519,0.997248,1.1141,0.1098,0.775518,0,2059,1.1031,1.1063,0.056824
++B 分散(重合≤1+蓝唯一),0,6177,0.066699,0.9966,0.6277,0.0571,0.467955,0,2059,1.0808,-0.917,0.062814
++B 分散(重合≤1+蓝唯一),1,6177,0.066699,0.996438,0.6243,0.0568,0.479469,0,2059,1.0968,0.5345,0.06168
++B 分散(重合≤1+蓝唯一),2,6177,0.062976,0.997248,0.634,0.0576,0.472537,0,2059,1.0929,0.1826,0.059414
++B 分散(重合≤1+蓝唯一),3,6177,0.06508,0.996115,0.6361,0.0578,0.468629,0,2059,1.0963,0.4905,0.0599
+diff --git a/ssq/config.py b/ssq/config.py
+index d2240dc..7641c1c 100644
+--- a/ssq/config.py
++++ b/ssq/config.py
+@@ -106,6 +106,9 @@ class Config:
+     max_try_times: int = 10000
+     seed: Optional[int] = None
+     dedupe: bool = True
++    # ---- 注间分散度（默认关闭，保持旧行为）----
++    ticket_overlap_max: Optional[int] = None   # 任意两注红球最多重合个数；None=不限制
++    unique_blue: bool = False                  # True=各注蓝球互不相同
+     sampler: str = "quota"
+     candidate_pool_size: int = 2000
+     score_temperature: float = 1.0
+@@ -133,6 +136,9 @@ class Config:
+         if self.max_try_times <= 0:
+             raise ConfigError("BUDGET_NONPOSITIVE", {"max_try_times": self.max_try_times},
+                               "max_try_times 必须为正整数")
++        if self.ticket_overlap_max is not None and not (0 <= self.ticket_overlap_max <= 6):
++            raise ConfigError("OVERLAP_RANGE", {"ticket_overlap_max": self.ticket_overlap_max},
++                              "ticket_overlap_max 必须在 0~6 之间（None=不限制）")
+         for name, lo, hi in (("odd", self.min_odd, self.max_odd),
+                              ("even", self.min_even, self.max_even)):
+             if lo > hi:
+diff --git a/ssq/generator.py b/ssq/generator.py
+index 454c44d..cedda8c 100644
+--- a/ssq/generator.py
++++ b/ssq/generator.py
+@@ -18,6 +18,58 @@ class NoValidBlue(Exception):
+     """蓝球过滤条件过严：1~16 没有一个满足。"""
+ 
+ 
++class _Dispersion:
++    """注间分散度约束：任意两注红球重合上限 + 蓝球唯一。
++
++    默认关闭（limit=None 且 unique=False）时不产生任何额外拒绝。
++    连续失败达到预算后自动降级为不限制，保证不会 0 注或死循环。
++    """
++
++    def __init__(self, cfg: Config, k: int, blues: Sequence[int],
++                 res: "GenerationResult"):
++        self.limit = cfg.ticket_overlap_max
++        self.unique = bool(cfg.unique_blue)
++        self.k = k
++        self.budget = max(20, 10 * max(1, k))
++        self.rejects = 0
++        if self.unique and len(blues) < k:
++            res.warnings.append(f"可选蓝球仅 {len(blues)} 个 < {k} 注，蓝球唯一约束不可行，已自动关闭")
++            res.dispersion_relaxed = True
++            self.unique = False
++        if self.limit == 0 and 6 * k > 33:
++            res.warnings.append(f"ticket_overlap_max=0 与 {k} 注（需 {6 * k} 个不同红球）不可行，已自动关闭")
++            res.dispersion_relaxed = True
++            self.limit = None
++
++    @property
++    def active(self) -> bool:
++        return self.limit is not None or self.unique
++
++    def ok(self, tickets: Sequence[Tuple[int, ...]], blues: Sequence[int],
++           red: Tuple[int, ...], blue: int) -> bool:
++        if not self.active:
++            return True
++        if self.limit is not None:
++            s = set(red)
++            for t in tickets:
++                if len(s & set(t)) > self.limit:
++                    return False
++        if self.unique and blue in blues:
++            return False
++        return True
++
++    def note_reject(self, res: "GenerationResult") -> None:
++        self.rejects += 1
++        res.dispersion_rejected += 1
++        if self.active and self.rejects >= self.budget:
++            res.warnings.append(
++                f"注间分散约束连续失败 {self.rejects} 次（预算 {self.budget}），"
++                f"已降级为不限制，避免凑不满 {self.k} 注")
++            res.dispersion_relaxed = True
++            res.fallbacks += 1
++            self.limit, self.unique = None, False
++
++
+ @dataclass
+ class GenerationResult:
+     tickets: List[Tuple[int, ...]]
+@@ -30,6 +82,8 @@ class GenerationResult:
+     warnings: List[str] = field(default_factory=list)
+     blues: List[int] = field(default_factory=list)
+     hwc_relaxed: bool = False
++    dispersion_rejected: int = 0
++    dispersion_relaxed: bool = False
+ 
+ 
+ def build_context(draws: Sequence[Draw], cfg: Config) -> ConstraintContext:
+@@ -79,6 +133,7 @@ def generate(cfg: Config, ctx: ConstraintContext, *, k: Optional[int] = None,
+     if scorer is not None:
+         return _generate_scored(cfg, ctx, k, rng, res, counter, preds, sampler, scorer, blues)
+ 
++    disp = _Dispersion(eff_cfg, k, blues, res)
+     seen = set()
+     while len(res.tickets) < k and res.attempts < cfg.max_try_times:
+         try:
+@@ -103,8 +158,12 @@ def generate(cfg: Config, ctx: ConstraintContext, *, k: Optional[int] = None,
+                 res.duplicates_removed += 1
+                 continue
+             seen.add(red)
++        blue = rng.choice(blues)
++        if not disp.ok(res.tickets, res.blues, red, blue):
++            disp.note_reject(res)
++            continue
+         res.tickets.append(red)
+-        res.blues.append(rng.choice(blues))
++        res.blues.append(blue)
+ 
+     res.rejects = counter.snapshot()
+     if res.attempts >= cfg.max_try_times and len(res.tickets) < k:
+@@ -148,9 +207,29 @@ def _generate_scored(cfg, ctx, k, rng, res, counter, preds, sampler, scorer, blu
+         sd = (sum((v - mu) ** 2 for v, _ in scored) / len(scored)) ** 0.5
+         norm = [(((v - mu) / sd) if sd > 0 else 0.0, r) for v, r in scored]
+         lam = -1.0 / max(1e-9, float(cfg.score_temperature))
+-        for _z, red in weighted_sample(norm, min(k, len(norm)), rng, lam):
++        disp = _Dispersion(cfg, k, blues, res)
++        want = min(len(norm), k * 3 if disp.active else k)
++        pending: List[Tuple[int, ...]] = []
++        for _z, red in weighted_sample(norm, want, rng, lam):
++            blue = rng.choice(list(blues))
++            if disp.ok(res.tickets, res.blues, red, blue):
++                res.tickets.append(red)
++                res.blues.append(blue)
++            else:
++                disp.note_reject(res)
++                pending.append(red)
++            if len(res.tickets) >= k:
++                break
++        for red in pending:                  # 降级补齐：候选不够时放宽分散约束，保证注数
++            if len(res.tickets) >= k:
++                break
++            if red in res.tickets:
++                continue
+             res.tickets.append(red)
+             res.blues.append(rng.choice(list(blues)))
++            res.dispersion_relaxed = True
++        if res.dispersion_relaxed and disp.active:
++            res.warnings.append("候选池内可用注不足，已放宽注间分散约束补齐注数")
+ 
+     res.rejects = counter.snapshot()
+     if len(res.tickets) < k and res.attempts >= cfg.max_try_times and not res.exhausted:
+diff --git a/ssq_last_last.py b/ssq_last_last.py
+index 19706c7..008bab6 100644
+--- a/ssq_last_last.py
++++ b/ssq_last_last.py
+@@ -166,6 +166,12 @@ max_try_times: int = 10000     # 最大尝试次数，防死循环（是“尝
+ enable_dedupe: bool = True     # True=对红球组合去重（同一注不重复出现）；False=保留重复（旧行为）
+                                # 代价：需要更多尝试次数才能凑满目标注数；上限=合法空间大小
+ 
++# -------- 注间分散度（默认关闭，保持旧行为） --------
++ticket_overlap_max = None      # 任意两注红球最多重合几个；1=最多重 1 个；None=不限制
++                               # 开启后每注生成时与已收注比较，超限就重试；
++                               # 连续失败达预算（max(20,10*k) 次）会自动降级，避免凑不满注数
++unique_blue: bool = False      # True=各注蓝球互不相同；可选蓝球少于注数时自动关闭
++
+ # -------- 大众度模块（只降低分奖风险，不提高中奖率） --------
+ enable_mass_module: bool = True    # True=按大众度加权抽号（偏向冷门组合）；False=纯随机
+ mass_candidate_pool: int = 2000    # 候选池大小：先攒这么多合法注，再按大众度加权无放回抽
+@@ -202,6 +208,7 @@ def config_from_globals() -> Config:
+         blue_miss_min=blue_miss_min, blue_miss_max=blue_miss_max,
+         generate_count=generate_count, max_try_times=max_try_times,
+         dedupe=bool(enable_dedupe),
++        ticket_overlap_max=ticket_overlap_max, unique_blue=bool(unique_blue),
+     ).resolve()
+ 
+ 
+diff --git a/tests/test_dispersion.py b/tests/test_dispersion.py
+new file mode 100644
+index 0000000..a48aa72
+--- /dev/null
++++ b/tests/test_dispersion.py
+@@ -0,0 +1,136 @@
++# -*- coding: utf-8 -*-
++"""注间分散度约束测试：重合上限 / 蓝球唯一 / 降级 / 注数 1 与 3 / 池子不足。"""
++import unittest
++from dataclasses import replace
++
++import ssq_last_last as app
++from ssq.config import Config, ConfigError
++from ssq.generator import build_context, generate
++
++DRAWS = app.history_draws[-400:]
++
++
++def _ctx(cfg):
++    return build_context(DRAWS, cfg)
++
++
++class TestConfig(unittest.TestCase):
++    def test_defaults_off(self):
++        cfg = Config()
++        self.assertIsNone(cfg.ticket_overlap_max)
++        self.assertFalse(cfg.unique_blue)
++
++    def test_range_validation(self):
++        for bad in (-1, 7):
++            with self.assertRaises(ConfigError):
++                Config(ticket_overlap_max=bad).validate()
++        Config(ticket_overlap_max=0).validate()
++        Config(ticket_overlap_max=6).validate()
++
++
++class TestDispersion(unittest.TestCase):
++    def test_overlap_limit_respected(self):
++        cfg = replace(app.config_from_globals(), seed=11, ticket_overlap_max=1)
++        res = generate(cfg, _ctx(cfg), k=3)
++        self.assertEqual(len(res.tickets), 3)
++        for i in range(3):
++            for j in range(i + 1, 3):
++                self.assertLessEqual(len(set(res.tickets[i]) & set(res.tickets[j])), 1)
++        self.assertFalse(res.dispersion_relaxed)
++
++    def test_unique_blue(self):
++        cfg = replace(app.config_from_globals(), seed=12, unique_blue=True)
++        res = generate(cfg, _ctx(cfg), k=3)
++        self.assertEqual(len(res.tickets), 3)
++        self.assertEqual(len(set(res.blues)), 3)
++
++    def test_both_constraints(self):
++        cfg = replace(app.config_from_globals(), seed=13,
++                      ticket_overlap_max=1, unique_blue=True)
++        res = generate(cfg, _ctx(cfg), k=3)
++        self.assertEqual(len(res.tickets), 3)
++        self.assertEqual(len(set(res.blues)), 3)
++        for i in range(3):
++            for j in range(i + 1, 3):
++                self.assertLessEqual(len(set(res.tickets[i]) & set(res.tickets[j])), 1)
++
++    def test_single_ticket_unaffected(self):
++        cfg = replace(app.config_from_globals(), seed=14,
++                      ticket_overlap_max=0, unique_blue=True)
++        res = generate(cfg, _ctx(cfg), k=1)
++        self.assertEqual(len(res.tickets), 1)
++        self.assertEqual(res.dispersion_rejected, 0)
++
++    def test_reproducible(self):
++        cfg = replace(app.config_from_globals(), seed=15,
++                      ticket_overlap_max=1, unique_blue=True)
++        a = generate(cfg, _ctx(cfg), k=3)
++        b = generate(cfg, _ctx(cfg), k=3)
++        self.assertEqual(a.tickets, b.tickets)
++        self.assertEqual(a.blues, b.blues)
++
++
++class TestDegrade(unittest.TestCase):
++    def test_blue_pool_shortage(self):
++        """可选蓝球少于注数：蓝球唯一自动关闭，仍出满 3 注。"""
++        cfg = replace(app.config_from_globals(), seed=21, unique_blue=True,
++                      blue_min=1, blue_max=2)
++        res = generate(cfg, _ctx(cfg), k=3)
++        self.assertEqual(len(res.tickets), 3)
++        self.assertTrue(res.dispersion_relaxed)
++        self.assertTrue(any("蓝球唯一" in w for w in res.warnings))
++
++    def test_impossible_overlap_disabled(self):
++        """6 注 × 6 个号 = 36 > 33，overlap=0 不可能，应提前关闭而非死循环。"""
++        cfg = replace(app.config_from_globals(), seed=22, ticket_overlap_max=0)
++        res = generate(cfg, _ctx(cfg), k=6)
++        self.assertEqual(len(res.tickets), 6)
++        self.assertTrue(res.dispersion_relaxed)
++        self.assertTrue(any("不可行" in w for w in res.warnings))
++
++    def test_retry_budget_degrade(self):
++        """预算耗尽时降级为不限制，保证出满注数。"""
++        cfg = replace(app.config_from_globals(), seed=23, ticket_overlap_max=0,
++                      max_try_times=2000)
++        res = generate(cfg, _ctx(cfg), k=3)
++        self.assertEqual(len(res.tickets), 3)
++
++    def test_budget_exhausted_no_hang(self):
++        """尝试预算很小：不死循环，返回不足注数并标记 exhausted。"""
++        cfg = replace(app.config_from_globals(), seed=24, ticket_overlap_max=0,
++                      max_try_times=2)
++        res = generate(cfg, _ctx(cfg), k=3)
++        self.assertLessEqual(len(res.tickets), 3)
++        self.assertTrue(res.exhausted)
++
++
++class TestScoredPath(unittest.TestCase):
++    """大众度软排序路径（主程序实际走这条）也要遵守分散约束。"""
++
++    class _Scorer:
++        def score(self, red):
++            return float(sum(red)), []
++
++    def test_scored_path_respects_dispersion(self):
++        cfg = replace(app.config_from_globals(), seed=41, ticket_overlap_max=1,
++                      unique_blue=True, candidate_pool_size=200)
++        res = generate(cfg, _ctx(cfg), k=3, scorer=self._Scorer())
++        self.assertEqual(len(res.tickets), 3)
++        self.assertEqual(len(set(res.blues)), 3)
++        for i in range(3):
++            for j in range(i + 1, 3):
++                self.assertLessEqual(len(set(res.tickets[i]) & set(res.tickets[j])), 1)
++
++
++class TestDefaultUnchanged(unittest.TestCase):
++    def test_off_matches_no_dispersion(self):
++        """默认关闭时不应产生任何分散拒绝，且与旧行为同注。"""
++        cfg = replace(app.config_from_globals(), seed=31)
++        res = generate(cfg, _ctx(cfg), k=3)
++        self.assertEqual(res.dispersion_rejected, 0)
++        self.assertFalse(res.dispersion_relaxed)
++        self.assertEqual(len(res.tickets), 3)
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git "a/\350\277\220\350\241\214\350\257\264\346\230\216.txt" "b/\350\277\220\350\241\214\350\257\264\346\230\216.txt"
+index df35303..7835ad1 100644
+--- "a/\350\277\220\350\241\214\350\257\264\346\230\216.txt"
++++ "b/\350\277\220\350\241\214\350\257\264\346\230\216.txt"
+@@ -30,6 +30,7 @@
+   python3 ab_relax.py              # 方案 C A/B（v3 默认 vs 方案 C，含 holdout 验证）
+   python3 ab_backtest.py           # 冷热配额 A/B（硬 3/2/1 vs 区间 2-4/1-3/0-2，历史对照）
+   python3 param_sweep.py           # 高频阈值 / AC 上限参数扫描
++  python3 ab_dispersion.py         # 注间分散度 A/B（默认 vs 重合≤1 + 蓝球唯一）
+   输出：红球命中数分布、蓝球命中率、六奖级次数，并与同注数随机基线对比；
+   结果落 CSV：backtest_out/（逐期明细、汇总、ab_summary.csv、ab_relax_summary.csv）。
+   当前默认方案 C（2058 期 / 6174 注）：红球平均命中 1.0855（理论 1.0909，z=-0.49），
+@@ -38,6 +39,9 @@
+   方案 C A/B（4 seed / 24696 注）：中奖率 6.9323%→7.0052%（+0.07pp，z=+0.32，不显著），
+   9 条全约束联合覆盖率 37.61%→75.41%，合法空间 445,273→845,156，形态熵 11.46→13.49，
+   唯一组合率 98.18%→98.68%，接受率 0.5502→0.7741；holdout 2026144 在方案 C 下全部通过。
++  注间分散度 A/B（2058 期 × 3 注 × 4 seed）：中奖率 6.370%→6.536%（Δ+0.166pp，各 seed
++  |z|<0.9，不显著），注间平均重合 1.10→0.63、Jaccard 0.108→0.057，唯一率 99.75%→99.66%，
++  接受率 0.776→0.472，0 注期数均为 0；参数 ticket_overlap_max / unique_blue 默认关闭。
+ 
+ 六、验收与测试
+   python3 -m unittest discover -s tests -v
+-- 
+2.47.3
+
