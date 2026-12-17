@@ -122,6 +122,8 @@ class RunningScaler:
 class LogisticModel:
     """纯 Python 逻辑回归（SGD + L2），特征已标准化，偏置单独维护。"""
 
+    kind = "linear"
+
     def __init__(self, n_features: int, l2: float = 1e-3):
         self.w = [0.0] * n_features
         self.b = 0.0
@@ -129,10 +131,7 @@ class LogisticModel:
 
     def proba(self, x: Sequence[float]) -> float:
         z = self.b + sum(wi * xi for wi, xi in zip(self.w, x))
-        if z >= 0:                      # 数值稳定写法
-            return 1.0 / (1.0 + math.exp(-z))
-        ez = math.exp(z)
-        return ez / (1.0 + ez)
+        return _sigmoid(z)
 
     def update(self, x: Sequence[float], y: int, lr: float) -> None:
         p = self.proba(x)
@@ -140,6 +139,68 @@ class LogisticModel:
         for i, xi in enumerate(x):
             self.w[i] -= lr * (g * xi + self.l2 * self.w[i])
         self.b -= lr * g
+
+    def describe_weights(self) -> List[Tuple[str, float]]:
+        return list(zip(FEATURE_NAMES, self.w))
+
+
+class MLPModel:
+    """单隐层小 MLP（tanh 隐层 + sigmoid 输出，SGD + L2），纯标准库。
+
+    结构 10 → hidden(默认 8) → 1，参数不到 100 个，刻意保持小容量；
+    初始化用传入 seed，保证可复现。特征同样先标准化。
+    """
+
+    kind = "mlp"
+
+    def __init__(self, n_features: int, hidden: int = 8, l2: float = 1e-4,
+                 seed: int = 0):
+        self.hidden = hidden
+        self.l2 = l2
+        rng = random.Random(seed)
+        scale1 = 1.0 / math.sqrt(n_features)
+        scale2 = 1.0 / math.sqrt(hidden)
+        self.w1 = [[rng.uniform(-scale1, scale1) for _ in range(n_features)]
+                   for _ in range(hidden)]
+        self.b1 = [0.0] * hidden
+        self.w2 = [rng.uniform(-scale2, scale2) for _ in range(hidden)]
+        self.b2 = 0.0
+
+    def _hidden(self, x: Sequence[float]) -> List[float]:
+        return [math.tanh(b + sum(wi * xi for wi, xi in zip(row, x)))
+                for b, row in zip(self.b1, self.w1)]
+
+    def proba(self, x: Sequence[float]) -> float:
+        h = self._hidden(x)
+        return _sigmoid(self.b2 + sum(w * hi for w, hi in zip(self.w2, h)))
+
+    def update(self, x: Sequence[float], y: int, lr: float) -> None:
+        h = self._hidden(x)
+        dz2 = _sigmoid(self.b2 + sum(w * hi for w, hi in zip(self.w2, h))) - y
+        dz1 = [dz2 * self.w2[k] * (1.0 - h[k] * h[k]) for k in range(self.hidden)]
+        for k in range(self.hidden):
+            self.w2[k] -= lr * (dz2 * h[k] + self.l2 * self.w2[k])
+        self.b2 -= lr * dz2
+        for k in range(self.hidden):
+            row = self.w1[k]
+            for j, xj in enumerate(x):
+                row[j] -= lr * (dz1[k] * xj + self.l2 * row[j])
+            self.b1[k] -= lr * dz1[k]
+
+    def describe_weights(self) -> List[Tuple[str, float]]:
+        """按特征给出“隐层权重绝对值均值”，用于和线性版对照符号/量级。"""
+        out = []
+        for j, name in enumerate(FEATURE_NAMES):
+            out.append((name, sum(abs(self.w1[k][j]) for k in range(self.hidden))
+                        / self.hidden))
+        return out
+
+
+def _sigmoid(z: float) -> float:
+    if z >= 0:
+        return 1.0 / (1.0 + math.exp(-z))
+    ez = math.exp(z)
+    return ez / (1.0 + ez)
 
 
 def _auc(labels: Sequence[int], scores: Sequence[float]) -> Optional[float]:
@@ -173,12 +234,13 @@ class WalkForwardResult:
     """walk-forward 评估结果（逐期记录 + 汇总统计）。"""
 
     warmup: int
+    kind: str = "linear"
     periods: List[int] = field(default_factory=list)            # 目标期下标
     probs: List[List[float]] = field(default_factory=list)      # 每期 33 个概率
     hits: List[int] = field(default_factory=list)               # top6 命中数
     aucs: List[float] = field(default_factory=list)
     logloss: List[float] = field(default_factory=list)
-    model: Optional[LogisticModel] = None
+    model: Optional[object] = None
     scaler: Optional[RunningScaler] = None
 
     # ---- 汇总 ----
@@ -219,12 +281,20 @@ class WalkForwardResult:
 
 def run_walk_forward(draws: Sequence[Sequence[int]], *, warmup: int = 100,
                      lr: float = 0.05, l2: float = 1e-3, seed: int = 0,
-                     shuffle: bool = True) -> WalkForwardResult:
-    """逐期在线学习。第 t 期只用 draws[:t] 造特征，预测后才用 draws[t] 更新。"""
-    model = LogisticModel(len(FEATURE_NAMES), l2=l2)
+                     shuffle: bool = True, model: str = "linear",
+                     hidden: int = 8) -> WalkForwardResult:
+    """逐期在线学习。第 t 期只用 draws[:t] 造特征，预测后才用 draws[t] 更新。
+
+    model="linear" 为逻辑回归；model="mlp" 为单隐层小 MLP（tanh 隐层）。
+    """
+    kind = "mlp" if model in ("mlp", "nonlinear") else "linear"
+    if kind == "mlp":
+        mdl: object = MLPModel(len(FEATURE_NAMES), hidden=hidden, l2=l2, seed=seed)
+    else:
+        mdl = LogisticModel(len(FEATURE_NAMES), l2=l2)
     scaler = RunningScaler(len(FEATURE_NAMES))
     rng = random.Random(seed)
-    res = WalkForwardResult(warmup=warmup)
+    res = WalkForwardResult(warmup=warmup, kind=kind)
 
     if warmup >= len(draws):
         return res
@@ -236,7 +306,7 @@ def run_walk_forward(draws: Sequence[Sequence[int]], *, warmup: int = 100,
     for t in range(warmup, len(draws)):
         raw = build_features(draws, t)
         std = [scaler.transform(x) for x in raw]
-        probs = [model.proba(x) for x in std]
+        probs = [mdl.proba(x) for x in std]
         truth = set(_reds(draws[t]))
         labels = [1 if num in truth else 0 for num in range(1, NUM_RED + 1)]
 
@@ -258,11 +328,25 @@ def run_walk_forward(draws: Sequence[Sequence[int]], *, warmup: int = 100,
         if shuffle:
             rng.shuffle(order)
         for i in order:
-            model.update(std[i], labels[i], lr)
+            mdl.update(std[i], labels[i], lr)
 
-    res.model = model
+    res.model = mdl
     res.scaler = scaler
     return res
+
+
+def paired_auc_diff(base: WalkForwardResult, other: WalkForwardResult) -> Dict[str, float]:
+    """同一批目标期上两个模型的逐期 AUC 配对差（other − base）。"""
+    if base.periods != other.periods:
+        raise ValueError("两个结果的评估期不一致，无法配对比较")
+    diffs = [b - a for a, b in zip(base.aucs, other.aucs)]
+    n = len(diffs)
+    mean = sum(diffs) / n
+    sd = (sum((d - mean) ** 2 for d in diffs) / (n - 1)) ** 0.5 if n > 1 else 0.0
+    se = sd / math.sqrt(n) if n > 1 else float("inf")
+    z = mean / se if se > 0 else 0.0
+    return {"n": n, "mean": mean, "se": se, "z": z, "p": _z_p(z),
+            "ci": (mean - 1.96 * se, mean + 1.96 * se)}
 
 
 # ====================== 奖级判定（与官方规则一致） ======================

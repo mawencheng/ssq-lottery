@@ -3,9 +3,9 @@
 import random
 import unittest
 
-from ssq.learning import (FEATURE_NAMES, LogisticModel, build_features,
-                          prize_level, run_walk_forward, simulate_tickets,
-                          tier_probabilities)
+from ssq.learning import (FEATURE_NAMES, LogisticModel, MLPModel, WalkForwardResult,
+                          build_features, paired_auc_diff, prize_level,
+                          run_walk_forward, simulate_tickets, tier_probabilities)
 
 
 def _synthetic(n, seed=0):
@@ -105,6 +105,79 @@ class TestPrizeRules(unittest.TestCase):
 
     def test_feature_count_in_range(self):
         self.assertTrue(8 <= len(FEATURE_NAMES) <= 12)
+
+
+class TestMLP(unittest.TestCase):
+    def test_output_in_range_and_update_direction(self):
+        model = MLPModel(10, hidden=4, l2=0.0, seed=2)
+        x = [0.3, -0.2, 0.5, 0.1, -0.4, 0.2, 0.0, 0.6, -0.1, 0.4]
+        p0 = model.proba(x)
+        self.assertTrue(0.0 < p0 < 1.0)
+        model.update(x, 1, lr=0.5)
+        self.assertGreater(model.proba(x), p0)
+        p1 = model.proba(x)
+        model.update(x, 0, lr=0.5)
+        self.assertLess(model.proba(x), p1)
+
+    def test_learns_nonlinear_xor(self):
+        """单隐层 MLP 应能拟合 XOR（证明非线性通路真实生效）。"""
+        rng = random.Random(5)
+        data = []
+        for _ in range(120):
+            a = rng.uniform(-1, 1)
+            b = rng.uniform(-1, 1)
+            data.append(([a, b], 1 if a * b > 0 else 0))
+        model = MLPModel(2, hidden=4, l2=0.0, seed=3)
+        for _ in range(200):
+            rng.shuffle(data)
+            for x, y in data:
+                model.update(x, y, lr=0.3)
+        correct = sum(1 for x, y in data if (model.proba(x) > 0.5) == bool(y))
+        self.assertGreater(correct / len(data), 0.8)
+
+    def test_mlp_walk_forward_no_leak(self):
+        d1 = _synthetic(160, seed=13)
+        d2 = list(d1[:140]) + _synthetic(20, seed=77)
+        r1 = run_walk_forward(d1, warmup=100, seed=0, model="mlp")
+        r2 = run_walk_forward(d2, warmup=100, seed=0, model="mlp")
+        self.assertEqual(r1.kind, "mlp")
+        for idx, t in enumerate(r1.periods):
+            if t < 140:
+                self.assertEqual(r1.probs[idx], r2.probs[idx], f"第 {t} 期 MLP 预测被未来数据污染")
+
+    def test_mlp_reproducible(self):
+        draws = _synthetic(150, seed=21)
+        r1 = run_walk_forward(draws, warmup=100, seed=4, model="mlp")
+        r2 = run_walk_forward(draws, warmup=100, seed=4, model="mlp")
+        self.assertEqual(r1.probs, r2.probs)
+        self.assertEqual(r1.summary(), r2.summary())
+
+    def test_describe_weights_length(self):
+        self.assertEqual(len(MLPModel(10, hidden=8, seed=0).describe_weights()), 10)
+        self.assertEqual(len(LogisticModel(10).describe_weights()), 10)
+
+
+class TestPairedDiff(unittest.TestCase):
+    def _res(self, aucs):
+        return WalkForwardResult(warmup=0, periods=list(range(len(aucs))), aucs=list(aucs))
+
+    def test_identical_is_zero(self):
+        a = self._res([0.5, 0.52, 0.48, 0.51])
+        d = paired_auc_diff(a, self._res([0.5, 0.52, 0.48, 0.51]))
+        self.assertAlmostEqual(d["mean"], 0.0)
+        self.assertAlmostEqual(d["z"], 0.0)
+        self.assertAlmostEqual(d["p"], 1.0)
+
+    def test_shifted_is_positive(self):
+        a = self._res([0.50, 0.51, 0.49, 0.50])
+        b = self._res([0.53, 0.55, 0.51, 0.54])
+        d = paired_auc_diff(a, b)
+        self.assertGreater(d["mean"], 0.0)
+        self.assertGreater(d["z"], 0.0)
+
+    def test_period_mismatch_raises(self):
+        with self.assertRaises(ValueError):
+            paired_auc_diff(self._res([0.5, 0.5]), WalkForwardResult(warmup=0, periods=[0], aucs=[0.5]))
 
 
 if __name__ == "__main__":

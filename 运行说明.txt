@@ -56,11 +56,15 @@
   概率只与规则有关，与选号无关。请理性小额娱乐。
 
 九、号码级在线学习（分析工具，不接入生成器）
-  python3 online_learning.py                 # 全量 walk-forward，预热 100 期，seed=0
+  python3 online_learning.py                 # 线性版，全量 walk-forward，预热 100 期，seed=0
+  python3 online_learning.py --model mlp     # 非线性版（单隐层小 MLP，10-8-1）
+  python3 online_learning.py --compare       # 线性 vs 非线性，4 个 seed，配对检验
   python3 online_learning.py --warmup 200    # 更大预热期（稳健性检查）
   python3 online_learning.py --no-tickets    # 只看 AUC / top6 命中
   口径：第 t 期只用 draws[:t] 造特征（最多回看 100 期），预测后才用第 t 期真实结果更新权重。
   特征 10 个：遗漏、近10/43/100 期频率、冷、热、奇偶、三区、上期重号、上期邻号。
-  当前结果（2102 期 / 评估 2002 期）：AUC 0.4972（95%CI 0.4915–0.5029，p=0.331），
-  log loss 0.49512（常数基准 0.47414），top6 命中 1.0559（随机 1.0909，p=0.059），
-  6006 注模拟总中奖率 6.127%（随机 6.709%）→ 结论：没有可用信号，未接入默认生成器。
+  线性（2102 期 / 评估 2002 期）：AUC 0.4979（4 seed 0.4972~0.4988，p 0.331~0.687），
+  log loss 0.49512（常数基准 0.47414），top6 命中 1.0744（随机 1.0909），中奖率 6.439%。
+  非线性 MLP：AUC 0.5013（0.4993~0.5030，p 0.305~0.804），log loss 0.47502，
+  top6 命中 1.0894，中奖率 6.539%；配对差 ΔAUC=+0.0034，仅 1/4 seed 边缘显著（p=0.038）。
+  结论：两档都没有可用信号（95%CI 跨 0.5、LogLoss 不及常数基准），未接入默认生成器。
