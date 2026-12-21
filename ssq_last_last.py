@@ -172,6 +172,12 @@ ticket_overlap_max = None      # 任意两注红球最多重合几个；1=最多
                                # 连续失败达预算（max(20,10*k) 次）会自动降级，避免凑不满注数
 unique_blue: bool = False      # True=各注蓝球互不相同；可选蓝球少于注数时自动关闭
 
+# -------- 历史完整组合排除（默认关闭；只排 6+1，不排红同蓝不同） --------
+exclude_history_full: bool = False  # True=不生成与历史中奖号码「完全 6+1 相同」的注
+                                    # 注意：这是产品约束（避免与历史号码雷同），
+                                    #      只排除完整 6+1；红球相同、蓝球不同照常允许；
+                                    #      不改变单注中奖概率，不宣称提高中奖率
+
 # -------- 大众度模块（只降低分奖风险，不提高中奖率） --------
 enable_mass_module: bool = True    # True=按大众度加权抽号（偏向冷门组合）；False=纯随机
 mass_candidate_pool: int = 2000    # 候选池大小：先攒这么多合法注，再按大众度加权无放回抽
@@ -209,6 +215,7 @@ def config_from_globals() -> Config:
         generate_count=generate_count, max_try_times=max_try_times,
         dedupe=bool(enable_dedupe),
         ticket_overlap_max=ticket_overlap_max, unique_blue=bool(unique_blue),
+        exclude_history_full=bool(exclude_history_full),
     ).resolve()
 
 

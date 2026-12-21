@@ -37,6 +37,8 @@ class TestParamConsistency(unittest.TestCase):
         self.assertEqual((cfg.min_repeat, cfg.max_repeat), (0, 3))
         self.assertEqual((cfg.ac_min, cfg.ac_max), (5, 10))
         self.assertEqual(cfg.min_need_high_freq_num, 1)
+        # 历史完整组合排除：默认关闭
+        self.assertFalse(cfg.exclude_history_full)
 
     def test_hwc_ranges_can_sum_to_six(self):
         cfg = Config().resolve()

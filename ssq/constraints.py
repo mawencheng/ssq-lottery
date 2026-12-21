@@ -21,6 +21,8 @@ class ConstraintContext:
     draws_len: int = 0
     profile: object = None
     blue_miss: Optional[Mapping[int, int]] = None
+    # 历史完整 6+1 组合集合（仅当 cfg.exclude_history_full=True 时非空）
+    history_full: FrozenSet[Tuple[Tuple[int, ...], int]] = frozenset()
 
 
 @dataclass(frozen=True)

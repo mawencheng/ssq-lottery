@@ -109,6 +109,8 @@ class Config:
     # ---- 注间分散度（默认关闭，保持旧行为）----
     ticket_overlap_max: Optional[int] = None   # 任意两注红球最多重合个数；None=不限制
     unique_blue: bool = False                  # True=各注蓝球互不相同
+    # ---- 历史完整组合排除（默认关闭；只排 6+1，不排红同蓝不同）----
+    exclude_history_full: bool = False
     sampler: str = "quota"
     candidate_pool_size: int = 2000
     score_temperature: float = 1.0

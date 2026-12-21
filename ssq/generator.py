@@ -70,6 +70,40 @@ class _Dispersion:
             self.limit, self.unique = None, False
 
 
+class _HistoryGuard:
+    """历史完整 6+1 排除：只比对 (红球组合, 蓝球) 完全相同的注。
+
+    默认关闭（cfg.exclude_history_full=False）时不产生任何拒绝。
+    历史集合来自生成上下文；walk-forward 场景由调用方只传目标期之前的数据。
+    连续失败达预算后自动降级，保证不会 0 注或死循环。
+    """
+
+    def __init__(self, cfg: Config, ctx: "ConstraintContext", res: "GenerationResult"):
+        self.enabled = bool(cfg.exclude_history_full)
+        self.history = ctx.history_full if self.enabled else frozenset()
+        self.budget = max(50, 20 * max(1, cfg.generate_count))
+        self.rejects = 0
+        self.res = res
+
+    @property
+    def active(self) -> bool:
+        return self.enabled
+
+    def hit(self, red: Tuple[int, ...], blue: int) -> bool:
+        return self.active and (tuple(red), int(blue)) in self.history
+
+    def note_reject(self) -> None:
+        self.rejects += 1
+        self.res.history_excluded += 1
+        if self.active and self.rejects >= self.budget:
+            self.res.warnings.append(
+                f"历史完整组合排除连续失败 {self.rejects} 次（预算 {self.budget}），"
+                f"已降级为不排除，避免凑不满注数")
+            self.res.history_relaxed = True
+            self.res.fallbacks += 1
+            self.enabled = False
+
+
 @dataclass
 class GenerationResult:
     tickets: List[Tuple[int, ...]]
@@ -84,15 +118,21 @@ class GenerationResult:
     hwc_relaxed: bool = False
     dispersion_rejected: int = 0
     dispersion_relaxed: bool = False
+    history_excluded: int = 0
+    history_relaxed: bool = False
 
 
 def build_context(draws: Sequence[Draw], cfg: Config) -> ConstraintContext:
     cfg = cfg.resolve()
     prof = build_profile(draws, cfg)
     last = tuple(sorted(int(v) for v in draws[-1][0])) if draws else ()
+    hist = frozenset(
+        (tuple(sorted(int(v) for v in reds)), int(blue)) for reds, blue in draws
+    ) if cfg.exclude_history_full else frozenset()
     return ConstraintContext(miss=prof.red, last_red=last, cfg=cfg,
                              high_freq=prof.high_freq, draws_len=len(draws),
-                             profile=prof, blue_miss=prof.blue)
+                             profile=prof, blue_miss=prof.blue,
+                             history_full=hist)
 
 
 def generate(cfg: Config, ctx: ConstraintContext, *, k: Optional[int] = None,
@@ -134,6 +174,7 @@ def generate(cfg: Config, ctx: ConstraintContext, *, k: Optional[int] = None,
         return _generate_scored(cfg, ctx, k, rng, res, counter, preds, sampler, scorer, blues)
 
     disp = _Dispersion(eff_cfg, k, blues, res)
+    hist = _HistoryGuard(cfg, ctx, res)
     seen = set()
     while len(res.tickets) < k and res.attempts < cfg.max_try_times:
         try:
@@ -159,6 +200,9 @@ def generate(cfg: Config, ctx: ConstraintContext, *, k: Optional[int] = None,
                 continue
             seen.add(red)
         blue = rng.choice(blues)
+        if hist.hit(red, blue):
+            hist.note_reject()
+            continue
         if not disp.ok(res.tickets, res.blues, red, blue):
             disp.note_reject(res)
             continue
@@ -208,10 +252,15 @@ def _generate_scored(cfg, ctx, k, rng, res, counter, preds, sampler, scorer, blu
         norm = [(((v - mu) / sd) if sd > 0 else 0.0, r) for v, r in scored]
         lam = -1.0 / max(1e-9, float(cfg.score_temperature))
         disp = _Dispersion(cfg, k, blues, res)
-        want = min(len(norm), k * 3 if disp.active else k)
+        hist = _HistoryGuard(cfg, ctx, res)
+        want = min(len(norm), k * 3 if (disp.active or hist.active) else k)
         pending: List[Tuple[int, ...]] = []
         for _z, red in weighted_sample(norm, want, rng, lam):
             blue = rng.choice(list(blues))
+            if hist.hit(red, blue):
+                hist.note_reject()
+                pending.append(red)
+                continue
             if disp.ok(res.tickets, res.blues, red, blue):
                 res.tickets.append(red)
                 res.blues.append(blue)
@@ -220,13 +269,21 @@ def _generate_scored(cfg, ctx, k, rng, res, counter, preds, sampler, scorer, blu
                 pending.append(red)
             if len(res.tickets) >= k:
                 break
-        for red in pending:                  # 降级补齐：候选不够时放宽分散约束，保证注数
+        for red in pending:                  # 降级补齐：候选不够时放宽约束，保证注数
             if len(res.tickets) >= k:
                 break
             if red in res.tickets:
                 continue
+            blue = rng.choice(list(blues))
+            if hist.hit(red, blue):
+                alt = [b for b in blues if not hist.hit(red, b)]
+                if alt:
+                    blue = rng.choice(alt)
+                else:
+                    res.history_relaxed = True
+                    res.warnings.append("该注所有可选蓝球都会命中历史完整组合，已放宽")
             res.tickets.append(red)
-            res.blues.append(rng.choice(list(blues)))
+            res.blues.append(blue)
             res.dispersion_relaxed = True
         if res.dispersion_relaxed and disp.active:
             res.warnings.append("候选池内可用注不足，已放宽注间分散约束补齐注数")
