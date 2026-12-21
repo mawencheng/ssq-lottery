@@ -16,6 +16,8 @@
 
 用法：
     python3 fetch_draws.py                  # 抓全量并合并进 draws.csv
+    python3 fetch_draws.py --update         # 日常增量：补齐到最新已开奖期（幂等）
+    python3 fetch_draws.py --update --dry-run   # 只看会追加哪几期，不写文件
     python3 fetch_draws.py --by-year        # 按年份窗口扫描 2003 至今（显式核验）
     python3 fetch_draws.py --dry-run        # 只抓取、校验、写候选文件，不改 draws.csv
     python3 fetch_draws.py --max-pages 3    # 仅抓前 3 页（调试）
@@ -254,6 +256,206 @@ def fetch_range(extra, page_size, timeout, retries, sleep, verbose=False):
     return recs, errors, total, prizes
 
 
+class UpdateError(RuntimeError):
+    """增量更新失败：数据缺失/冲突/校验不通过。调用方必须明确报错，禁止静默写入。"""
+
+
+def _detect_eol(path):
+    """检测现有文件主流行尾，返回 b"\\r\\n" 或 b"\\n"。"""
+    if not os.path.exists(path):
+        return b"\n"
+    raw = open(path, "rb").read()
+    return b"\r\n" if raw.count(b"\r\n") >= raw.count(b"\n") - raw.count(b"\r\n") else b"\n"
+
+
+def _ensure_trailing_newline(path):
+    if not os.path.exists(path) or os.path.getsize(path) == 0:
+        return
+    with open(path, "rb") as f:
+        f.seek(-1, os.SEEK_END)
+        last = f.read(1)
+    if last not in (b"\n", b"\r"):
+        with open(path, "ab") as f:
+            f.write(b"\n")
+
+
+def append_draws(path, rows, eol=None):
+    """只追加：8 列 period,red1..red6,blue；沿用现有行尾。"""
+    if not rows:
+        return 0
+    eol = eol or _detect_eol(path)
+    _ensure_trailing_newline(path)
+    with open(path, "ab") as f:
+        for period, reds, blue in rows:
+            line = ",".join([str(period)] + [str(x) for x in reds] + [str(blue)])
+            f.write(line.encode("utf-8") + eol)
+    return len(rows)
+
+
+def append_prizes(path, rows):
+    """只追加：4 列 period,level,winners,prize；奖级文件统一 CRLF。"""
+    if not rows:
+        return 0
+    _ensure_trailing_newline(path)
+    with open(path, "ab") as f:
+        for period, level, win, mon in rows:
+            f.write(f"{period},{level},{win},{mon}\r\n".encode("utf-8"))
+    return len(rows)
+
+
+def fetch_new_records(last_period, page_size=30, timeout=15.0, retries=4, sleep=0.5,
+                      fetcher=None, verbose=True):
+    """从 last_period（含）开始向后分页抓取，返回原始记录列表（未过滤）。
+
+    fetcher 注入点：签名与 fetch_page 一致，便于测试用 mock 替换网络。
+    """
+    fetcher = fetcher or fetch_page
+    out, seen, page = [], set(), 1
+    while True:
+        data = fetcher(page, page_size, timeout, retries, sleep,
+                       extra={"issueStart": str(last_period), "issueEnd": ""},
+                       verbose=False)
+        result = data.get("result") or []
+        if not result:
+            break
+        for rec in result:
+            code = str(rec.get("code", "")).strip()
+            if code in seen:
+                continue
+            seen.add(code)
+            out.append(rec)
+        page_num = int(data.get("pageNum") or page)
+        if page >= page_num:
+            break
+        page += 1
+        time.sleep(sleep)
+    if verbose:
+        print(f"接口返回 {len(out)} 条（issueStart={last_period}）")
+    return out
+
+
+def plan_update(existing, known_prize_periods, records):
+    """纯函数：把接口记录规划成待追加行。
+
+    existing: [(period_str, reds, blue)]；known_prize_periods: 已有奖级的期号集合。
+    返回 (new_draws, new_prizes, skipped, errors)；errors 非空时调用方不得写入。
+    """
+    if not existing:
+        raise UpdateError("draws.csv 为空，无法确定增量起点")
+    last = max(int(p) for p, _r, _b in existing)
+    old = {str(p): (tuple(r), int(b)) for p, r, b in existing}
+    new_draws, new_prizes, skipped, errors = [], [], [], []
+    for rec in sorted(records, key=lambda x: str(x.get("code", ""))):
+        code = str(rec.get("code", "")).strip()
+        if not code:
+            errors.append(("?", "记录缺少期号"))
+            continue
+        try:
+            reds, blue = parse_record(rec)
+        except ValueError as e:
+            errors.append((code, str(e)))
+            continue
+        if int(code) <= last:
+            if code in old and old[code] != (reds, blue):
+                errors.append((code, f"期号已存在但号码不一致：库里 {old[code]}，接口 {(reds, blue)}"))
+            else:
+                skipped.append(code)
+            continue
+        if code in old:
+            errors.append((code, "期号重复（不应出现）"))
+            continue
+        grades = parse_prizes(rec)
+        levels = sorted(g[0] for g in grades)
+        if levels != [1, 2, 3, 4, 5, 6]:
+            errors.append((code, f"奖级不全：{levels}（应为 1..6）"))
+            continue
+        missing = [g for g in grades if g[1] is None or g[2] is None]
+        if missing:
+            errors.append((code, f"奖级字段缺失：{missing}"))
+            continue
+        new_draws.append((code, reds, blue))
+        if code not in known_prize_periods:
+            for level, win, mon in sorted(grades):
+                new_prizes.append((code, level, win, mon))
+    return new_draws, new_prizes, skipped, errors
+
+
+def sync_doc_counts(n_draws, first_period, last_period, last_prize_period,
+                    readme=None, guide=None, verbose=True):
+    """把文档里的“当前期数”数字同步为最新值（只改数字，不动其它内容）。"""
+    import re
+    changed = []
+    guide = guide or os.path.join(HERE, "运行说明.txt")
+    readme = readme or os.path.join(HERE, "README.md")
+    if os.path.exists(guide):
+        s = open(guide, encoding="utf-8").read()
+        s2 = re.sub(r"draws\.csv 共 \d+ 期（末期为 \d{7}）",
+                    f"draws.csv 共 {n_draws} 期（末期为 {last_period}）", s)
+        s2 = re.sub(r"prizes\.csv 同步至 \d{7}", f"prizes.csv 同步至 {last_prize_period}", s2)
+        if s2 != s:
+            open(guide, "w", encoding="utf-8").write(s2)
+            changed.append(guide)
+    if os.path.exists(readme):
+        s = open(readme, encoding="utf-8").read()
+        s2 = re.sub(r"当前 \*\*\d+ 期（\d{7}–\d{7}）\*\*",
+                    f"当前 **{n_draws} 期（{first_period}–{last_period}）**", s)
+        s2 = re.sub(r"`prizes\.csv` 同步至 \d{7}", f"`prizes.csv` 同步至 {last_prize_period}", s2)
+        if s2 != s:
+            open(readme, "w", encoding="utf-8").write(s2)
+            changed.append(readme)
+    if verbose:
+        print(f"文档期数已同步：{changed or '无变化'}")
+    return changed
+
+
+def run_update(a):
+    """增量更新：draws.csv 与 prizes.csv 从最后一期之后补齐到最新已开奖期。"""
+    existing = read_existing(a.out)
+    if not existing:
+        raise UpdateError(f"{a.out} 不存在或为空，请先用默认模式抓全量")
+    prizes_existing = read_existing_prizes(a.prizes_out)
+    known = {p for p, _lv, _w, _m in prizes_existing}
+    last = max(int(p) for p, _r, _b in existing)
+    print(f"当前 draws.csv：{len(existing)} 期，末期 {last}"
+          f"｜prizes.csv：{len(prizes_existing)} 条，覆盖 {len(known)} 期")
+    print(f"增量抓取起点：{last}（含）之后")
+
+    try:
+        records = fetch_new_records(last, a.page_size, a.timeout, a.retries, a.sleep)
+    except Exception as e:  # noqa: BLE001
+        raise UpdateError(f"接口抓取失败：{type(e).__name__}: {e}")
+    new_draws, new_prizes, skipped, errors = plan_update(existing, known, records)
+    if errors:
+        for code, msg in errors:
+            print(f"  ❌ {code}: {msg}", file=sys.stderr)
+        raise UpdateError(f"校验失败 {len(errors)} 条，未写入任何数据")
+    if not new_draws:
+        print(f"✅ 已是最新（跳过 {len(skipped)} 条已有期号，无新增），文件未改动")
+        return 0
+
+    print(f"待追加：{len(new_draws)} 期"
+          f"（{new_draws[0][0]}~{new_draws[-1][0]}）｜奖级 {len(new_prizes)} 行")
+    for period, reds, blue in new_draws:
+        print(f"  + {period} 红 {' '.join(f'{x:02d}' for x in reds)} 蓝 {blue:02d}")
+    if a.dry_run:
+        print("--dry-run：未写入 draws.csv / prizes.csv")
+        return 0
+
+    n1 = append_draws(a.out, new_draws)
+    n2 = append_prizes(a.prizes_out, new_prizes)
+    print(f"已追加 draws {n1} 期、prizes {n2} 行")
+
+    rows = read_existing(a.out)
+    prs = read_existing_prizes(a.prizes_out)
+    first = min(int(p) for p, _r, _b in rows)
+    sync_doc_counts(len(rows), str(first), str(max(int(p) for p, _r, _b in rows)),
+                    str(max(p for p, _lv, _w, _m in prs)),
+                    readme=getattr(a, "readme", None), guide=getattr(a, "guide", None))
+    print(f"校验：draws {len(rows)} 期（末 {max(int(p) for p, _r, _b in rows)}）"
+          f"｜prizes {len(prs)} 行（{len({p for p, *_ in prs})} 期）")
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(description="抓取双色球全量历史开奖")
     ap.add_argument("--out", default=os.path.join(HERE, "draws.csv"))
@@ -270,7 +472,22 @@ def main():
     ap.add_argument("--since-year", type=int, default=2003)
     ap.add_argument("--until-year", type=int, default=0, help="0=当前年份")
     ap.add_argument("--dry-run", action="store_true", help="只写候选文件，不改 draws.csv")
+    ap.add_argument("--update", action="store_true",
+                    help="增量更新：从 draws.csv 最后一期之后补齐到最新已开奖期"
+                         "（同时追加 prizes.csv、同步文档期数；无新数据则不改文件）")
+    ap.add_argument("--readme", default=os.path.join(HERE, "README.md"),
+                    help="--update 同步期数的 README 路径")
+    ap.add_argument("--guide", default=os.path.join(HERE, "运行说明.txt"),
+                    help="--update 同步期数的运行说明路径")
     a = ap.parse_args()
+
+    if a.update:
+        print(f"接口：{API}")
+        try:
+            return run_update(a)
+        except UpdateError as e:
+            print(f"\n❌ 更新失败：{e}", file=sys.stderr)
+            return 2
 
     print(f"接口：{API}")
     print(f"分页 pageSize={a.page_size}｜限速 {a.sleep}s/页｜重试 {a.retries}｜超时 {a.timeout}s")
