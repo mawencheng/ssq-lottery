@@ -30,6 +30,24 @@ SEEDS = [20241214, 42, 7, 2026]
 CHANGED = ("RED_AC", "RED_REPEAT", "RED_ZONE")
 
 
+def holdout(draws, cfg, taps=2):
+    """最近 taps 期的 holdout 判定：只用该期之前的数据构建上下文。"""
+    from ssq.constraints import build_red_predicates
+    labels = [r[0] for r in csv.reader(open(os.path.join(HERE, "draws.csv"),
+                                            encoding="utf-8"))][1:]
+    print(f"\n【holdout：最近 {taps} 期逐条判定（仅用该期之前的数据，D1 口径）】")
+    for t in range(len(draws) - taps, len(draws)):
+        ctx = app.build_context(draws[:t], cfg)
+        red = tuple(int(v) for v in draws[t][0])
+        blue = int(draws[t][1])
+        checks = [(p(red, ctx).code, p(red, ctx).ok) for p in build_red_predicates(cfg)]
+        bad = [c for c, ok in checks if not ok]
+        print(f"  {labels[t]}  红 {red} 蓝 {blue:02d}｜{len(checks) - len(bad)}/{len(checks)} 条通过"
+              f"｜{'✅ 全部通过' if not bad else '❌ 未通过：' + ', '.join(bad)}")
+        print("     " + " ".join(f"{c.replace('RED_', '')}={'✓' if ok else '✗'}"
+                                   for c, ok in checks))
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="D1 覆盖口径 A/B（只回测）")
     ap.add_argument("--k", type=int, default=3)
@@ -110,6 +128,8 @@ def main() -> int:
           f"重号 {a['RED_REPEAT'] * 100:.2f}%→{b['RED_REPEAT'] * 100:.2f}%｜"
           f"三区 {a['RED_ZONE'] * 100:.2f}%→{b['RED_ZONE'] * 100:.2f}%")
     print("  注：覆盖率是“历史期是否落在约束内”的口径指标，不是中奖率提升。")
+
+    holdout(draws, d1, taps=2)
 
     os.makedirs(args.out, exist_ok=True)
     path = os.path.join(args.out, "ab_d1_summary.csv")
