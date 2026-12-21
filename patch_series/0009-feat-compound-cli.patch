@@ -1,0 +1,895 @@
+From da74e99cb6b9480d2763289ff6e659baafe5854d Mon Sep 17 00:00:00 2001
+From: traeagent <traeagent@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 18:12:44 +0800
+Subject: [PATCH] =?UTF-8?q?feat(cli):=20=E5=8D=95=E5=BC=8F+=E5=A4=8D?=
+ =?UTF-8?q?=E5=BC=8F=E7=94=9F=E6=88=90=EF=BC=88best/strict=EF=BC=8C100/50?=
+ =?UTF-8?q?=20=E9=99=90=E5=88=B6=EF=BC=8C=E9=BB=98=E8=AE=A4=E5=85=B3?=
+ =?UTF-8?q?=E9=97=AD=EF=BC=89?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- 新增 ssq/compound.py：展开注数 C(红,6)*蓝、成本 2 元/注；校验红 6–20/蓝 1–16、
+  6+1 视为单式、展开>100 注报错、strict>50 注报错；best（200 组候选取通过率最高，
+  同率优先覆盖多/重合少）与 strict（2000 组内必须底层全过，否则报错）；
+  历史完整 6+1 排除开启时，底层任一注命中即整张拒绝，不降级。
+- 新增 ssq_cli.py：--single-count/--compound-red/--compound-blue/--compound-count/
+  --compound-d1/--interactive/--expand-compound/--seed；默认只出单式且复用原生成入口；
+  复式复用冷热池与 check_one_ticket_red/check_blue 逐注判 D1。
+- Config/参数区新增 compound_red/blue/count/mode，默认 0/0/1/best；一致性测试守护。
+- tests/test_compound.py：20 项（7+1=14 元、6+2=4 元、7+3=42 元、默认无复式、
+  best 通过率、strict 全过/报错、>100 与 strict>50、历史排除、可复现、交互校验、展开行数）。
+- 全量 125 项通过；v6 基线 PASS（默认关闭）。
+- README §12/参数表、运行说明 §10 补语义与限制，明确不提高中奖概率。
+---
+ README.md                                     |  58 ++++
+ ssq/compound.py                               | 185 +++++++++++++
+ ssq/config.py                                 |  21 ++
+ ssq_cli.py                                    | 251 ++++++++++++++++++
+ ssq_last_last.py                              |   9 +
+ tests/test_compound.py                        | 205 ++++++++++++++
+ tests/test_config_consistency.py              |   4 +
+ ...0\350\241\214\350\257\264\346\230\216.txt" |  13 +
+ 8 files changed, 746 insertions(+)
+ create mode 100644 ssq/compound.py
+ create mode 100644 ssq_cli.py
+ create mode 100644 tests/test_compound.py
+
+diff --git a/README.md b/README.md
+index e469544..b2aba20 100644
+--- a/README.md
++++ b/README.md
+@@ -55,6 +55,10 @@ python3 param_sweep.py
+ # 大众度模块独立验收（约束/显著性/可复现）
+ python3 verify_mass_acceptance.py
+ 
++# 单式 + 复式（默认 3 注单式；复式需显式传参）
++python3 ssq_cli.py
++python3 ssq_cli.py --compound-red 7 --compound-blue 1
++
+ # 号码级在线学习（只检验是否存在信号，不接入默认生成器）
+ python3 online_learning.py
+ 
+@@ -79,6 +83,7 @@ ab_backtest.py              冷热配额 A/B 回测（中奖率 / 形态覆盖 /
+ ab_relax.py                 方案 C A/B 回测（v3 默认 vs 方案 C + holdout 验证）
+ ab_d1.py                    D1 覆盖口径 A/B（C vs D1：覆盖率/合法空间/形态熵/接受率/中奖率）
+ param_sweep.py              高频阈值 / AC 上限参数扫描
++ssq_cli.py                  单式 + 复式 CLI（--interactive / --expand-compound）
+ prob_calc.py                概率与期望计算器（CLI）
+ online_learning.py          号码级在线学习回测（分析工具，不参与生成）
+ draws.csv                   历史开奖数据（外置，见 §3）
+@@ -97,6 +102,7 @@ ssq/                        算法主体（单向分层）
+   probability.py            概率层：六奖级精确概率（Fraction）
+   ev.py                     期望层：固定奖精确 + 浮动奖估算
+   learning.py               学习层：号码级特征 + 在线逻辑回归 + 逐期 walk-forward（仅分析）
++  compound.py               复式层：展开计数/成本、D1 通过率、best/strict 选号
+ tests/                      单元测试（概率/回测/参数一致性/冷热边界/数据/打分/在线学习）
+ backtest_out/               回测结果（逐期明细 + 汇总 + A/B + 参数扫描）
+ baseline/
+@@ -198,6 +204,8 @@ python3 fetch_draws.py --by-year --sleep 0.3   # 按年扫描，显式核对每
+ | `ticket_overlap_max` | None（关闭） | 任意两注红球最多重合几个；开启后逐注比较，超限重试，连续失败达预算自动降级 | — |
+ | `unique_blue` | False（关闭） | 各注蓝球互不相同；可选蓝球少于注数时自动关闭 | — |
+ | `exclude_history_full` | False（关闭） | 不生成与历史中奖号码**完整 6+1 完全相同**的注；红球相同、蓝球不同**不排除** | — |
++| `compound_red` / `compound_blue` | 0 / 0（不复式） | 复式红 6–20、蓝 1–16；6+1 视为单式 | 展开 ≤100 注 |
++| `compound_count` / `compound_mode` | 1 / `best` | 复式张数 / D1 口径（best、strict） | strict ≤50 注 |
+ 
+ > **窗口选择**：43 期窗口的最大和值只有 141，不足以定和值上界；和值/连号属于
+ > 「形态硬边界」，必须用全量历史定。冷热是短期状态量，池子仍按 43 期构建，
+@@ -611,3 +619,53 @@ MLP 拟合 XOR（证明非线性通路生效）、L2 衰减、可运行、同 se
+ 对应测试 `tests/test_dispersion.py`（12 项）：重合上限、蓝球唯一、两者叠加、
+ 单注不受影响、蓝球池不足降级、数学不可行提前关闭、重试预算降级、预算耗尽不死循环、
+ 默认关闭时行为不变。
++
++---
++
++## 12. 单式 + 复式 CLI（`ssq_cli.py`，参数可命令行/交互）
++
++```bash
++python3 ssq_cli.py                                        # 默认 3 注单式（行为不变）
++python3 ssq_cli.py --single-count 5                       # 改单式注数
++python3 ssq_cli.py --compound-red 7 --compound-blue 1     # 7+1 复式（7 注，14 元）
++python3 ssq_cli.py --compound-red 8 --compound-blue 2 --compound-count 2
++python3 ssq_cli.py --compound-red 7 --compound-blue 3 --compound-d1 strict
++python3 ssq_cli.py --compound-red 7 --expand-compound     # 列出底层每一注
++python3 ssq_cli.py --interactive                          # 交互输入（带默认值与校验）
++```
++
++参数（默认值 = 不生成复式，旧行为不变）：
++
++| 参数 | 默认 | 含义 |
++|---|---|---|
++| `--single-count` | 3 | 单式注数 |
++| `--compound-red` | 不传（不复式） | 复式红球个数 6–20；**6+1 视为单式**，红>6 或 蓝>1 才算复式 |
++| `--compound-blue` | 不传（不复式） | 复式蓝球个数 1–16 |
++| `--compound-count` | 1 | 复式张数（多张之间不能完全相同） |
++| `--compound-d1` | `best` | `best`=D1 通过率最高；`strict`=底层每注都必须过 D1 |
++| `--expand-compound` | 关 | 展开列出底层每一注 |
++
++**展开注数与成本**：展开 = C(红,6) × 蓝，成本 2 元/注。
++例：7+1 = 7 注 / 14 元；6+2 = 2 注 / 4 元；7+3 = 21 注 / 42 元。
++
++**限制（超限直接报错，不静默降级）**：
++
++- 展开 **>100 注** → 报错（如 8+16=448 注）；
++- `strict` 口径只允许 **≤50 注** → 超限报错（如 9+1=84 注）；
++- 6+1 用复式参数会报“属于单式”。
++
++**D1 判定**：复用现有约束与同一个 context，对每个 6 红子集 × 每个蓝球调用
++`check_one_ticket_red` / `check_blue`：
++
++- `best`：采 200 组候选，取通过率最高的一组；同率时优先“覆盖号码多、与单式/已有复式重合少”，
++  报告“通过数/总数”；
++- `strict`：只接受全部底层单注都通过 D1 的复式，2000 组预算内找不到就明确报错。
++
++**历史完整 6+1 排除**（`exclude_history_full=True` 时）：复式拆开后的任一底层单注命中历史，
++整张候选直接拒绝；预算内找不到就报错，**不会降级返回命中历史的复式**。
++
++输出：单式表与原主程序一致；每张复式给出红/蓝号码、展开注数、成本、D1 通过率、历史重复数（应为 0）、
++与单式最大重合；`--expand-compound` 才逐注展开。
++
++> ⚠️ 复式只是把多注打包成一张票，**不改变任何一注的中奖概率**，也不提高中奖率；
++> 成本随展开注数线性增长，请理性小额娱乐。
+diff --git a/ssq/compound.py b/ssq/compound.py
+new file mode 100644
+index 0000000..9913232
+--- /dev/null
++++ b/ssq/compound.py
+@@ -0,0 +1,185 @@
++# -*- coding: utf-8 -*-
++"""复式（红>6 或 蓝>1）生成：展开计数、D1 通过率评估、best/strict 选号。
++
++设计约束：
++    - 展开注数 = C(红,6) × 蓝；成本 2 元/注；展开 >100 注直接拒绝；strict 只允许 ≤50 注；
++    - best：采一批候选，取 D1 通过率最高者（同率时优先重合少、覆盖号码多）；
++    - strict：只接受「底层每一注都过 D1」的复式，预算内找不到直接报错，绝不静默降级；
++    - 历史完整 6+1 排除开启时，只要某个底层单注命中历史，整个候选直接拒绝；
++    - 复式不改变任何一注的中奖概率，只是把多注打包成一张票。
++"""
++import random
++from dataclasses import dataclass, field
++from itertools import combinations
++from math import comb
++from typing import Callable, Dict, FrozenSet, List, Optional, Sequence, Tuple
++
++COST_PER_TICKET = 2
++MAX_EXPANDED = 100          # 超过直接报错
++STRICT_MAX_EXPANDED = 50    # strict 只允许 ≤50 注
++MIN_RED, MAX_RED = 6, 20
++MIN_BLUE, MAX_BLUE = 1, 16
++MODES = ("best", "strict")
++BEST_BUDGET = 200           # best：候选组数
++STRICT_BUDGET = 2000        # strict：候选组数上限（找不到即报错）
++
++
++class CompoundError(ValueError):
++    """复式参数或采样失败（必须显式报错，禁止静默降级）。"""
++
++
++def expand_count(red_n: int, blue_n: int) -> int:
++    """展开注数 = C(红,6) × 蓝。"""
++    if red_n < 6:
++        raise CompoundError(f"红球个数 {red_n} < 6，无法组成一注")
++    return comb(red_n, 6) * blue_n
++
++
++def cost_of(red_n: int, blue_n: int) -> int:
++    return expand_count(red_n, blue_n) * COST_PER_TICKET
++
++
++def is_compound(red_n: int, blue_n: int) -> bool:
++    """6+1 视为单式；红>6 或 蓝>1 才是复式。"""
++    return red_n > 6 or blue_n > 1
++
++
++def validate(red_n: int, blue_n: int, count: int, mode: str) -> int:
++    """校验复式参数，返回展开注数；不合法抛 CompoundError。"""
++    if mode not in MODES:
++        raise CompoundError(f"未知 D1 口径 {mode!r}，只支持 {MODES}")
++    if count < 1:
++        raise CompoundError(f"复式张数 {count} 必须 ≥1")
++    if not (MIN_RED <= red_n <= MAX_RED):
++        raise CompoundError(f"复式红球个数 {red_n} 超出范围 {MIN_RED}–{MAX_RED}")
++    if not (MIN_BLUE <= blue_n <= MAX_BLUE):
++        raise CompoundError(f"复式蓝球个数 {blue_n} 超出范围 {MIN_BLUE}–{MAX_BLUE}")
++    if not is_compound(red_n, blue_n):
++        raise CompoundError("6+1 属于单式，不是复式；请用单式注数参数")
++    expanded = expand_count(red_n, blue_n)
++    if expanded > MAX_EXPANDED:
++        raise CompoundError(f"展开 {expanded} 注 > {MAX_EXPANDED} 注上限（成本 {expanded * 2} 元），请减少红/蓝个数")
++    if mode == "strict" and expanded > STRICT_MAX_EXPANDED:
++        raise CompoundError(f"strict 口径只允许 ≤{STRICT_MAX_EXPANDED} 注，当前展开 {expanded} 注")
++    return expanded
++
++
++@dataclass
++class CompoundPlan:
++    reds: Tuple[int, ...]
++    blues: Tuple[int, ...]
++    expanded: int
++    cost: int
++    passed: int
++    total: int
++    history_hits: int
++    max_overlap_singles: int = 0
++    overlap_prev: int = 0
++
++    @property
++    def pass_rate(self) -> float:
++        return self.passed / self.total if self.total else 0.0
++
++    @property
++    def coverage(self) -> int:
++        return len(set(self.reds)) + len(set(self.blues))
++
++
++def evaluate(reds: Sequence[int], blues: Sequence[int],
++             check: Callable[[Tuple[int, ...], int], bool],
++             history: FrozenSet[Tuple[Tuple[int, ...], int]] = frozenset()
++             ) -> Tuple[int, int, int]:
++    """逐个底层单注判定：返回 (通过数, 总数, 命中历史数)。
++
++    check(红6, 蓝) 为 True 表示该底层单注满足 D1；命中历史的单注不计入通过。
++    """
++    reds = tuple(sorted(reds))
++    passed = total = hits = 0
++    for sub in combinations(reds, 6):
++        for blue in blues:
++            total += 1
++            if history and (sub, int(blue)) in history:
++                hits += 1
++                continue
++            if check(sub, int(blue)):
++                passed += 1
++    return passed, total, hits
++
++
++def _max_overlap(reds: Sequence[int], others: Sequence[Sequence[int]]) -> int:
++    s = set(reds)
++    return max((len(s & set(o)) for o in others), default=0)
++
++
++def generate_compounds(red_n: int, blue_n: int, count: int, mode: str, *,
++                       sample_reds: Callable[[random.Random], Sequence[int]],
++                       blues_pool: Sequence[int],
++                       check: Callable[[Tuple[int, ...], int], bool],
++                       history: FrozenSet[Tuple[Tuple[int, ...], int]],
++                       singles: Sequence[Sequence[int]], rng: random.Random,
++                       budget: Optional[int] = None) -> List[CompoundPlan]:
++    """生成 count 张互不相同的复式；找不到合格候选时抛 CompoundError。"""
++    expanded = validate(red_n, blue_n, count, mode)
++    budget = budget if budget is not None else (BEST_BUDGET if mode == "best" else STRICT_BUDGET)
++    plans: List[CompoundPlan] = []
++    used = set()
++    blues_pool = list(blues_pool)
++    if len(blues_pool) < blue_n:
++        raise CompoundError(f"可选蓝球只有 {len(blues_pool)} 个，不足 {blue_n} 个")
++
++    for _idx in range(count):
++        best: Optional[CompoundPlan] = None
++        for _ in range(budget):
++            reds = tuple(sorted(set(sample_reds(rng))))
++            if len(reds) != red_n:
++                continue
++            blues = tuple(sorted(rng.sample(blues_pool, blue_n)))
++            key = (reds, blues)
++            if key in used:
++                continue
++            passed, total, hits = evaluate(reds, blues, check, history)
++            if hits:
++                continue                       # 命中历史完整 6+1：整张候选直接拒绝
++            if mode == "strict" and passed != total:
++                continue
++            plan = CompoundPlan(
++                reds=reds, blues=blues, expanded=expanded, cost=expanded * COST_PER_TICKET,
++                passed=passed, total=total, history_hits=hits,
++                max_overlap_singles=_max_overlap(reds, singles),
++                overlap_prev=_max_overlap(reds, [p.reds for p in plans]),
++            )
++            if best is None:
++                best = plan
++            else:
++                # 同率时：覆盖号码多优先，其次与单式/已选复式重合少
++                k_new = (plan.pass_rate, plan.coverage, -max(plan.max_overlap_singles, plan.overlap_prev))
++                k_old = (best.pass_rate, best.coverage, -max(best.max_overlap_singles, best.overlap_prev))
++                if k_new > k_old:
++                    best = plan
++            if mode == "strict" and passed == total:
++                break
++        if best is None:
++            reason = ("未找到全部底层单注都通过 D1 的复式" if mode == "strict"
++                      else "未找到满足条件的复式（可能全部候选都命中历史）")
++            raise CompoundError(f"{reason}（预算 {budget} 组，第 {len(plans) + 1} 张）")
++        used.add((best.reds, best.blues))
++        plans.append(best)
++    return plans
++
++
++def render_plan(plan: CompoundPlan, index: int, expand: bool = False) -> List[str]:
++    """把一张复式渲染成文本行（输出格式与主程序风格一致）。"""
++    reds = " ".join(f"{x:02d}" for x in plan.reds)
++    blues = " ".join(f"{x:02d}" for x in plan.blues)
++    lines = [f"\n复式{index}：红球[{len(plan.reds)}个] {reds}  + 蓝球[{len(plan.blues)}个] {blues}",
++             f"  展开 {plan.expanded} 注｜成本 {plan.cost} 元｜"
++             f"D1 通过 {plan.passed}/{plan.total}（{plan.pass_rate * 100:.1f}%）｜"
++             f"历史重复 {plan.history_hits}",
++             f"  与单式最大重合 {plan.max_overlap_singles} 个红球"
++             + (f"｜与已有复式最大重合 {plan.overlap_prev} 个" if plan.overlap_prev else "")]
++    if expand:
++        lines.append("  底层单注：")
++        for sub in combinations(plan.reds, 6):
++            for b in plan.blues:
++                lines.append(f"    {' '.join(f'{x:02d}' for x in sub)} + {b:02d}")
++    return lines
+diff --git a/ssq/config.py b/ssq/config.py
+index 3bf77bd..78f955f 100644
+--- a/ssq/config.py
++++ b/ssq/config.py
+@@ -111,6 +111,11 @@ class Config:
+     unique_blue: bool = False                  # True=各注蓝球互不相同
+     # ---- 历史完整组合排除（默认关闭；只排 6+1，不排红同蓝不同）----
+     exclude_history_full: bool = False
++    # ---- 复式（默认不生成；红>6 或 蓝>1 才算复式）----
++    compound_red: int = 0          # 0=不复式；6–20，=6 且 blue=1 视为单式
++    compound_blue: int = 0         # 0=不复式；1–16
++    compound_count: int = 1        # 复式张数
++    compound_mode: str = "best"    # best | strict
+     sampler: str = "quota"
+     candidate_pool_size: int = 2000
+     score_temperature: float = 1.0
+@@ -141,6 +146,22 @@ class Config:
+         if self.ticket_overlap_max is not None and not (0 <= self.ticket_overlap_max <= 6):
+             raise ConfigError("OVERLAP_RANGE", {"ticket_overlap_max": self.ticket_overlap_max},
+                               "ticket_overlap_max 必须在 0~6 之间（None=不限制）")
++        if self.compound_red or self.compound_blue:
++            if not (6 <= self.compound_red <= 20):
++                raise ConfigError("COMPOUND_RED", {"compound_red": self.compound_red},
++                                  "compound_red 必须在 6~20（0=不复式）")
++            if not (1 <= self.compound_blue <= 16):
++                raise ConfigError("COMPOUND_BLUE", {"compound_blue": self.compound_blue},
++                                  "compound_blue 必须在 1~16（0=不复式）")
++            if self.compound_red == 6 and self.compound_blue == 1:
++                raise ConfigError("COMPOUND_IS_SINGLE", {},
++                                  "6+1 属于单式，不是复式；请调整 compound_red/blue")
++            if self.compound_count < 1:
++                raise ConfigError("COMPOUND_COUNT", {"compound_count": self.compound_count},
++                                  "compound_count 必须 ≥1")
++            if self.compound_mode not in ("best", "strict"):
++                raise ConfigError("COMPOUND_MODE", {"compound_mode": self.compound_mode},
++                                  "compound_mode 只支持 best / strict")
+         for name, lo, hi in (("odd", self.min_odd, self.max_odd),
+                              ("even", self.min_even, self.max_even)):
+             if lo > hi:
+diff --git a/ssq_cli.py b/ssq_cli.py
+new file mode 100644
+index 0000000..f7c8e54
+--- /dev/null
++++ b/ssq_cli.py
+@@ -0,0 +1,251 @@
++#!/usr/bin/env python3
++# -*- coding: utf-8 -*-
++"""单式 + 复式生成 CLI（参数可命令行或交互输入）。
++
++用法：
++    python3 ssq_cli.py                                   # 默认 3 注单式，与主程序一致
++    python3 ssq_cli.py --single-count 5
++    python3 ssq_cli.py --compound-red 7 --compound-blue 1
++    python3 ssq_cli.py --compound-red 8 --compound-blue 2 --compound-count 2 --compound-d1 strict
++    python3 ssq_cli.py --interactive
++    python3 ssq_cli.py --compound-red 7 --expand-compound
++
++说明：复式只是把多注打包成一张票，不改变任何一注的中奖概率。
++"""
++import argparse
++import os
++import random
++import sys
++
++_HERE = os.path.dirname(os.path.abspath(__file__))
++if _HERE not in sys.path:
++    sys.path.insert(0, _HERE)
++
++import ssq_last_last as app  # noqa: E402
++from ssq.compound import (CompoundError, cost_of, expand_count,  # noqa: E402
++                          generate_compounds, is_compound, render_plan,
++                          validate)
++from ssq.metrics import (calc_ac_value, calc_odd_even,  # noqa: E402
++                         count_consecutive_groups, count_hot_warm_cold,
++                         count_repeat, count_zone)
++
++
++def build_parser() -> argparse.ArgumentParser:
++    ap = argparse.ArgumentParser(description="双色球单式/复式生成（不改默认参数）")
++    ap.add_argument("--single-count", type=int, default=app.generate_count,
++                    help=f"单式注数（默认 {app.generate_count}）")
++    ap.add_argument("--compound-red", type=int, default=None,
++                    help="复式红球个数 6–20；不传则不生成复式")
++    ap.add_argument("--compound-blue", type=int, default=None,
++                    help="复式蓝球个数 1–16；不传则不生成复式")
++    ap.add_argument("--compound-count", type=int, default=app.compound_count,
++                    help=f"复式张数（默认 {app.compound_count}）")
++    ap.add_argument("--compound-d1", choices=("best", "strict"), default=app.compound_mode,
++                    help="复式 D1 口径：best=通过率最高；strict=底层每注都必须过（默认 best）")
++    ap.add_argument("--interactive", action="store_true", help="交互输入参数")
++    ap.add_argument("--expand-compound", action="store_true", help="列出复式底层每一注")
++    ap.add_argument("--seed", type=int, default=None, help="随机种子（便于复现）")
++    return ap
++
++
++def _ask(prompt, default, cast, checker, input_fn):
++    while True:
++        raw = input_fn(f"{prompt}（默认 {default}）：").strip()
++        if raw == "":
++            return default
++        try:
++            val = cast(raw)
++        except ValueError:
++            print(f"  ✗ 需要{cast.__name__}类型，请重新输入")
++            continue
++        err = checker(val)
++        if err:
++            print(f"  ✗ {err}")
++            continue
++        return val
++
++
++def resolve_params(args, input_fn=input) -> dict:
++    """把 CLI / 交互输入解析成参数；非法输入抛 ValueError（不静默降级）。"""
++    params = {
++        "single_count": args.single_count,
++        "compound_red": args.compound_red,
++        "compound_blue": args.compound_blue,
++        "compound_count": args.compound_count,
++        "mode": args.compound_d1,
++        "expand": args.expand_compound,
++    }
++    if args.interactive:
++        def chk_single(v):
++            return None if v >= 0 else "单式注数不能为负"
++
++        def chk_red(v):
++            if v == 0:
++                return None
++            return None if 6 <= v <= 20 else "复式红球需在 6–20（0=不复式）"
++
++        def chk_blue(v):
++            if v == 0:
++                return None
++            return None if 1 <= v <= 16 else "复式蓝球需在 1–16（0=不复式）"
++
++        params["single_count"] = _ask("单式注数", args.single_count, int, chk_single, input_fn)
++        red = _ask("复式红球个数(6–20，0=不复式)", 0, int, chk_red, input_fn)
++        blue = _ask("复式蓝球个数(1–16，0=不复式)", 0, int, chk_blue, input_fn)
++        if red or blue:
++            params["compound_red"] = red
++            params["compound_blue"] = blue
++            params["compound_count"] = _ask(
++                "复式张数", args.compound_count, int,
++                lambda v: None if v >= 1 else "张数必须 ≥1", input_fn)
++            mode = _ask("D1 口径(best/strict)", args.compound_d1, str,
++                        lambda v: None if v in ("best", "strict") else "只能是 best 或 strict",
++                        input_fn)
++            params["mode"] = mode
++        else:
++            params["compound_red"] = None
++            params["compound_blue"] = None
++
++    if params["single_count"] < 0:
++        raise ValueError("单式注数不能为负")
++    if params["compound_red"] is not None or params["compound_blue"] is not None:
++        red = params["compound_red"] or 0
++        blue = params["compound_blue"] or 0
++        if not is_compound(red, blue):
++            raise ValueError("6+1 属于单式，请用 --single-count，而不是复式参数")
++        params["expanded"] = validate(red, blue, params["compound_count"], params["mode"])
++    else:
++        params["expanded"] = 0
++    return params
++
++
++def _prepare():
++    red_miss = app.build_red_miss_map(app.history_draws, app.window_period, app.miss_cap)
++    blue_miss = app.build_blue_miss_map(app.history_draws, app.window_period, app.miss_cap)
++    last_red = list(app.history_draws[-1][0])
++    last_blue = app.history_draws[-1][1]
++    high_freq = app.get_recent_high_freq_set(
++        app.history_draws, app.show_recent_cnt, app.recent_high_freq_threshold,
++        mode=app.high_freq_mode, top_k=app.recent_high_freq_top_k)
++    pools = app.split_hot_warm_cold_pool(red_miss)
++    return red_miss, blue_miss, last_red, last_blue, high_freq, pools
++
++
++def _singles(n, red_miss, blue_miss, last_red, high_freq):
++    """复用旧入口生成单式（临时覆盖 generate_count，行为与原逻辑一致）。"""
++    saved = app.generate_count
++    app.generate_count = n
++    try:
++        if app.enable_mass_module:
++            scored = app.generate_tickets_scored(red_miss, blue_miss, last_red, high_freq)
++            return [(r, b) for r, b, _s, _rs in scored], scored
++        return app.generate_tickets(red_miss, blue_miss, last_red, high_freq), None
++    finally:
++        app.generate_count = saved
++
++
++def _make_red_sampler(red_n, pools):
++    hot, warm, cold = pools
++    weight = {n: 3 for n in hot}
++    weight.update({n: 2 for n in warm})
++    weight.update({n: 1 for n in cold})
++
++    def sample(rng):
++        try:
++            base = list(app.try_sample_from_pool(hot, warm, cold))
++        except Exception:  # noqa: BLE001  池子不足时退回全局随机（与主程序一致的降级）
++            base = rng.sample(range(1, 34), 6)
++        chosen = list(dict.fromkeys(base))
++        while len(chosen) < red_n:
++            remain = [n for n in range(1, 34) if n not in chosen]
++            total = sum(weight.get(n, 1) for n in remain)
++            r = rng.random() * total
++            acc = 0.0
++            for n in remain:
++                acc += weight.get(n, 1)
++                if acc >= r:
++                    chosen.append(n)
++                    break
++        return chosen
++
++    return sample
++
++
++def _print_singles(tickets, scored, red_miss, blue_miss, last_red):
++    for idx, (red, blue) in enumerate(tickets, 1):
++        o, e = calc_odd_even(red)
++        z1, z2, z3 = count_zone(red)
++        rep_cnt = count_repeat(red, last_red)
++        cg, cl = count_consecutive_groups(red)
++        h, w, c = count_hot_warm_cold(red, red_miss)
++        print(f"\n第{idx}组：红球 {red}  + 蓝球 {blue:02d}")
++        print(f"  指标：奇偶{o}/{e}｜三区{z1}-{z2}-{z3}｜重号{rep_cnt}｜连号{cg}组(最长{cl})｜"
++              f"和值{sum(red)}｜AC:{calc_ac_value(red)}")
++        print(f"  冷热：热{h} 温{w} 冷{c}｜蓝球遗漏{blue_miss[blue]}")
++        if scored is not None:
++            _s, _rs = scored[idx - 1][2], scored[idx - 1][3]
++            print(f"  大众度：{_s:.3f}｜{'；'.join(_rs)}")
++
++
++def _history_set():
++    if not app.exclude_history_full:
++        return frozenset()
++    return frozenset((tuple(sorted(int(v) for v in r)), int(b)) for r, b in app.history_draws)
++
++
++def main(argv=None) -> int:
++    args = build_parser().parse_args(argv)
++    try:
++        p = resolve_params(args)
++    except (ValueError, CompoundError) as e:
++        print(f"❌ 参数错误：{e}", file=sys.stderr)
++        return 2
++
++    if args.seed is not None:
++        random.seed(args.seed)
++
++    red_miss, blue_miss, last_red, last_blue, high_freq, pools = _prepare()
++    print("=" * 92)
++    print(f"双色球 CLI｜单式 {p['single_count']} 注｜"
++          f"复式 {'开启' if p['compound_red'] else '关闭'}｜D1 口径 {p['mode']}")
++    print(f"上期开奖：红 {sorted(last_red)} 蓝 {last_blue:02d}")
++
++    tickets, scored = _singles(p["single_count"], red_miss, blue_miss, last_red, high_freq)
++    _print_singles(tickets, scored, red_miss, blue_miss, last_red)
++
++    if not p["compound_red"]:
++        print("\n（未启用复式；如需复式请传 --compound-red/--compound-blue 或 --interactive）")
++        print("\n⚠️ 复式只是多注打包，不改变任何一注的中奖概率。")
++        return 0
++
++    red_n, blue_n = p["compound_red"], p["compound_blue"]
++    blues_pool = [b for b in range(app.blue_min, app.blue_max + 1)
++                  if app.check_blue(b, blue_miss)]
++
++    def check(red6, blue):
++        return (app.check_one_ticket_red(list(red6), red_miss, last_red, high_freq)
++                and app.check_blue(blue, blue_miss))
++
++    rng = random.Random(args.seed if args.seed is not None else None)
++    try:
++        plans = generate_compounds(
++            red_n, blue_n, p["compound_count"], p["mode"],
++            sample_reds=_make_red_sampler(red_n, pools), blues_pool=blues_pool,
++            check=check, history=_history_set(),
++            singles=[t[0] for t in tickets], rng=rng)
++    except (CompoundError, ValueError) as e:
++        print(f"\n❌ 复式生成失败：{e}", file=sys.stderr)
++        return 2
++
++    print(f"\n【复式结果】展开注数/张 {expand_count(red_n, blue_n)}｜单张成本 {cost_of(red_n, blue_n)} 元"
++          f"｜合计 {sum(pl.cost for pl in plans)} 元")
++    for i, plan in enumerate(plans, 1):
++        for line in render_plan(plan, i, expand=args.expand_compound):
++            print(line)
++
++    print("\n⚠️ 提醒：开奖完全随机，复式与单式都不提高中奖概率，只是购买更多组合；理性小额娱乐。")
++    return 0
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+diff --git a/ssq_last_last.py b/ssq_last_last.py
+index dc8d993..91c3535 100644
+--- a/ssq_last_last.py
++++ b/ssq_last_last.py
+@@ -178,6 +178,13 @@ exclude_history_full: bool = False  # True=不生成与历史中奖号码「完
+                                     #      只排除完整 6+1；红球相同、蓝球不同照常允许；
+                                     #      不改变单注中奖概率，不宣称提高中奖率
+ 
++# -------- 复式（默认不生成；红>6 或 蓝>1 才算复式） --------
++compound_red: int = 0          # 复式红球个数 6–20；0=不复式（6+1 视为单式）
++compound_blue: int = 0         # 复式蓝球个数 1–16；0=不复式
++compound_count: int = 1        # 复式张数
++compound_mode = "best"         # "best"=D1 通过率最高；"strict"=底层每注都必须过 D1
++                               # 展开注数=C(红,6)*蓝，>100 注报错；strict 仅允许 ≤50 注
++
+ # -------- 大众度模块（只降低分奖风险，不提高中奖率） --------
+ enable_mass_module: bool = True    # True=按大众度加权抽号（偏向冷门组合）；False=纯随机
+ mass_candidate_pool: int = 2000    # 候选池大小：先攒这么多合法注，再按大众度加权无放回抽
+@@ -216,6 +223,8 @@ def config_from_globals() -> Config:
+         dedupe=bool(enable_dedupe),
+         ticket_overlap_max=ticket_overlap_max, unique_blue=bool(unique_blue),
+         exclude_history_full=bool(exclude_history_full),
++        compound_red=compound_red, compound_blue=compound_blue,
++        compound_count=compound_count, compound_mode=compound_mode,
+     ).resolve()
+ 
+ 
+diff --git a/tests/test_compound.py b/tests/test_compound.py
+new file mode 100644
+index 0000000..560c1c9
+--- /dev/null
++++ b/tests/test_compound.py
+@@ -0,0 +1,205 @@
++# -*- coding: utf-8 -*-
++"""复式生成器测试：注数/成本、默认关闭、best/strict、历史排除、参数校验。"""
++import random
++import unittest
++from argparse import Namespace
++from itertools import combinations
++
++import ssq_last_last as app
++import ssq_cli
++from ssq.compound import (CompoundError, cost_of, evaluate, expand_count,
++                          generate_compounds, is_compound, render_plan, validate)
++from ssq.config import Config
++
++
++def _check_even(red6, blue):
++    return sum(red6) % 2 == 0
++
++
++def _always_true(red6, blue):
++    return True
++
++
++class TestCounts(unittest.TestCase):
++    def test_expanded_and_cost(self):
++        self.assertEqual((expand_count(7, 1), cost_of(7, 1)), (7, 14))
++        self.assertEqual((expand_count(6, 2), cost_of(6, 2)), (2, 4))
++        self.assertEqual((expand_count(7, 3), cost_of(7, 3)), (21, 42))
++
++    def test_is_compound(self):
++        self.assertFalse(is_compound(6, 1))
++        self.assertTrue(is_compound(7, 1))
++        self.assertTrue(is_compound(6, 2))
++
++    def test_default_no_compound(self):
++        cfg = Config().resolve()
++        self.assertEqual((cfg.compound_red, cfg.compound_blue), (0, 0))
++        args = ssq_cli.build_parser().parse_args([])
++        self.assertIsNone(args.compound_red)
++        self.assertIsNone(args.compound_blue)
++        p = ssq_cli.resolve_params(args)
++        self.assertIsNone(p["compound_red"])
++        self.assertEqual(p["expanded"], 0)
++
++    def test_limits(self):
++        with self.assertRaises(CompoundError):
++            validate(21, 1, 1, "best")
++        with self.assertRaises(CompoundError):
++            validate(7, 17, 1, "best")
++        with self.assertRaises(CompoundError):
++            validate(7, 1, 0, "best")
++        with self.assertRaises(CompoundError):
++            validate(6, 1, 1, "best")          # 6+1 是单式
++        with self.assertRaises(CompoundError):
++            validate(8, 16, 1, "best")         # C(8,6)*16=448 >100
++        with self.assertRaises(CompoundError):
++            validate(9, 1, 1, "strict")        # 84 注 ≤100 但 >50
++        self.assertEqual(validate(9, 1, 1, "best"), 84)
++        with self.assertRaises(CompoundError):
++            validate(7, 1, 1, "unknown")
++
++
++class TestEvaluate(unittest.TestCase):
++    def test_counts(self):
++        reds = (1, 2, 3, 4, 5, 6, 7)
++        blues = (5, 9)
++        passed, total, hits = evaluate(reds, blues, _always_true)
++        self.assertEqual((passed, total, hits), (14, 14, 0))
++        # 历史命中：7 个 6 子集 × 2 蓝 = 14 个底层注，其中一个进历史
++        hist = frozenset({((1, 2, 3, 4, 5, 6), 5)})
++        passed, total, hits = evaluate(reds, blues, _always_true, hist)
++        self.assertEqual((passed, total, hits), (13, 14, 1))
++
++    def test_pass_rate_partial(self):
++        reds = (1, 2, 3, 4, 5, 6, 7)
++        passed, total, _h = evaluate(reds, (5,), _check_even)
++        self.assertEqual(total, 7)
++        self.assertEqual(passed, len([s for s in combinations(reds, 6) if sum(s) % 2 == 0]))
++
++
++class TestGenerate(unittest.TestCase):
++    def _sampler(self, reds, extra=()):
++        seq = [tuple(reds)] + [tuple(x) for x in extra]
++
++        def sample(_rng):
++            return seq.pop(0) if seq else tuple(reds)
++
++        return sample
++
++    def test_best_plan_fields(self):
++        reds = (1, 2, 3, 4, 5, 6, 7)
++        plans = generate_compounds(
++            7, 1, 1, "best", sample_reds=self._sampler(reds), blues_pool=[5],
++            check=_check_even, history=frozenset(), singles=[], rng=random.Random(1))
++        self.assertEqual(len(plans), 1)
++        p = plans[0]
++        self.assertEqual((p.expanded, p.cost, p.total), (7, 14, 7))
++        self.assertEqual(p.passed, len([s for s in combinations(reds, 6) if sum(s) % 2 == 0]))
++        self.assertAlmostEqual(p.pass_rate, p.passed / 7)
++        self.assertEqual(p.history_hits, 0)
++
++    def test_strict_all_pass(self):
++        plans = generate_compounds(
++            7, 1, 1, "strict", sample_reds=self._sampler((1, 2, 3, 4, 5, 6, 7)),
++            blues_pool=[5], check=_always_true, history=frozenset(), singles=[],
++            rng=random.Random(2))
++        self.assertEqual(plans[0].passed, 7)
++
++    def test_strict_fails_explicitly(self):
++        with self.assertRaises(CompoundError) as ctx:
++            generate_compounds(
++                7, 1, 1, "strict", sample_reds=self._sampler((1, 2, 3, 4, 5, 6, 7)),
++                blues_pool=[5], check=_check_even, history=frozenset(), singles=[],
++                rng=random.Random(3), budget=5)
++        self.assertIn("全部底层单注", str(ctx.exception))
++
++    def test_history_exclusion_rejects_whole_candidate(self):
++        reds = (1, 2, 3, 4, 5, 6, 7)
++        hist = frozenset({((1, 2, 3, 4, 5, 6), 5)})
++        with self.assertRaises(CompoundError) as ctx:
++            generate_compounds(
++                7, 1, 1, "best", sample_reds=self._sampler(reds), blues_pool=[5],
++                check=_always_true, history=hist, singles=[], rng=random.Random(4),
++                budget=5)
++        self.assertIn("历史", str(ctx.exception))
++
++    def test_history_exclusion_allows_other_blue(self):
++        """红球相同、蓝球不同不算历史重复。"""
++        reds = (1, 2, 3, 4, 5, 6, 7)
++        hist = frozenset({((1, 2, 3, 4, 5, 6), 6)})     # 蓝 6，不是 5
++        plans = generate_compounds(
++            7, 1, 1, "best", sample_reds=self._sampler(reds), blues_pool=[5],
++            check=_always_true, history=hist, singles=[], rng=random.Random(5))
++        self.assertEqual(plans[0].history_hits, 0)
++
++    def test_reproducible(self):
++        def run():
++            return generate_compounds(
++                7, 2, 2, "best",
++                sample_reds=lambda rng: rng.sample(range(1, 34), 7),
++                blues_pool=[1, 2, 3, 4], check=_always_true,
++                history=frozenset(), singles=[], rng=random.Random(9), budget=30)
++
++        a, b = run(), run()
++        self.assertEqual([p.reds for p in a], [p.reds for p in b])
++        self.assertEqual([p.blues for p in a], [p.blues for p in b])
++        self.assertNotEqual(a[0].reds, a[1].reds)       # 两张复式不能完全相同
++
++    def test_render_expand_lines(self):
++        plans = generate_compounds(
++            7, 1, 1, "best", sample_reds=self._sampler((1, 2, 3, 4, 5, 6, 7)),
++            blues_pool=[5], check=_always_true, history=frozenset(), singles=[],
++            rng=random.Random(6))
++        lines = render_plan(plans[0], 1, expand=True)
++        self.assertEqual(sum(1 for ln in lines if ln.startswith("    ")), 7)
++
++
++class TestCliParams(unittest.TestCase):
++    def _ns(self, **kw):
++        base = dict(single_count=3, compound_red=None, compound_blue=None,
++                    compound_count=1, compound_d1="best", interactive=False,
++                    expand_compound=False, seed=None)
++        base.update(kw)
++        return Namespace(**base)
++
++    def test_cli_compound_ok(self):
++        p = ssq_cli.resolve_params(self._ns(compound_red=7, compound_blue=3))
++        self.assertEqual((p["compound_red"], p["compound_blue"], p["expanded"]), (7, 3, 21))
++
++    def test_cli_single_is_not_compound(self):
++        with self.assertRaises(ValueError):
++            ssq_cli.resolve_params(self._ns(compound_red=6, compound_blue=1))
++
++    def test_cli_over_100(self):
++        with self.assertRaises(CompoundError):
++            ssq_cli.resolve_params(self._ns(compound_red=8, compound_blue=16))
++
++    def test_cli_strict_over_50(self):
++        with self.assertRaises(CompoundError):
++            ssq_cli.resolve_params(self._ns(compound_red=9, compound_blue=1,
++                                            compound_d1="strict"))
++
++    def test_interactive_defaults_and_validation(self):
++        answers = iter(["abc", "-1", "2", "0", "0"])
++        p = ssq_cli.resolve_params(self._ns(interactive=True), input_fn=lambda _p: next(answers))
++        self.assertEqual(p["single_count"], 2)
++        self.assertIsNone(p["compound_red"])
++
++    def test_interactive_compound(self):
++        answers = iter(["", "7", "2", "1", "strict"])
++        p = ssq_cli.resolve_params(self._ns(interactive=True), input_fn=lambda _p: next(answers))
++        self.assertEqual((p["compound_red"], p["compound_blue"], p["mode"]), (7, 2, "strict"))
++        self.assertEqual(p["expanded"], 14)
++
++
++class TestDefaultsUnchanged(unittest.TestCase):
++    def test_config_and_app_defaults(self):
++        self.assertFalse(app.exclude_history_full)
++        cfg = app.config_from_globals()
++        self.assertEqual(cfg.compound_red, 0)
++        self.assertEqual(cfg.compound_blue, 0)
++        self.assertEqual(cfg.compound_mode, "best")
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/tests/test_config_consistency.py b/tests/test_config_consistency.py
+index 0704045..3a472ef 100644
+--- a/tests/test_config_consistency.py
++++ b/tests/test_config_consistency.py
+@@ -39,6 +39,10 @@ class TestParamConsistency(unittest.TestCase):
+         self.assertEqual(cfg.min_need_high_freq_num, 1)
+         # 历史完整组合排除：默认关闭
+         self.assertFalse(cfg.exclude_history_full)
++        # 复式：默认不生成
++        self.assertEqual((cfg.compound_red, cfg.compound_blue), (0, 0))
++        self.assertEqual(cfg.compound_count, 1)
++        self.assertEqual(cfg.compound_mode, "best")
+ 
+     def test_hwc_ranges_can_sum_to_six(self):
+         cfg = Config().resolve()
+diff --git "a/\350\277\220\350\241\214\350\257\264\346\230\216.txt" "b/\350\277\220\350\241\214\350\257\264\346\230\216.txt"
+index b18ad1b..cd293fb 100644
+--- "a/\350\277\220\350\241\214\350\257\264\346\230\216.txt"
++++ "b/\350\277\220\350\241\214\350\257\264\346\230\216.txt"
+@@ -88,3 +88,16 @@
+   非线性 MLP：AUC 0.5013（0.4993~0.5030，p 0.305~0.804），log loss 0.47502，
+   top6 命中 1.0894，中奖率 6.539%；配对差 ΔAUC=+0.0034，仅 1/4 seed 边缘显著（p=0.038）。
+   结论：两档都没有可用信号（95%CI 跨 0.5、LogLoss 不及常数基准），未接入默认生成器。
++
++十、单式 + 复式 CLI（ssq_cli.py）
++  python3 ssq_cli.py                               # 默认 3 注单式，行为与主程序一致
++  python3 ssq_cli.py --single-count 5
++  python3 ssq_cli.py --compound-red 7 --compound-blue 1        # 7+1：7 注 / 14 元
++  python3 ssq_cli.py --compound-red 8 --compound-blue 2 --compound-count 2
++  python3 ssq_cli.py --compound-red 7 --compound-blue 3 --compound-d1 strict
++  python3 ssq_cli.py --compound-red 7 --expand-compound         # 展开底层每一注
++  python3 ssq_cli.py --interactive                              # 交互输入（有默认值与校验）
++  规则：展开注数=C(红,6)*蓝，成本 2 元/注；>100 注直接报错；strict 只允许 ≤50 注；
++        6+1 视为单式；best=通过率最高，strict=底层每注都必须过 D1；
++        exclude_history_full=True 时底层任一注命中历史则整张拒绝，不降级；
++        复式不改变任何一注的中奖概率，请理性小额娱乐。
+-- 
+2.47.3
+
