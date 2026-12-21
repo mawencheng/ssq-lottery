@@ -1,0 +1,408 @@
+From 0040f4b9768a9380f0ed6b82b7d61260125e25d6 Mon Sep 17 00:00:00 2001
+From: traeagent <traeagent@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 17:57:14 +0800
+Subject: [PATCH] =?UTF-8?q?feat(generator):=20=E5=8F=AF=E9=80=89=E6=8E=92?=
+ =?UTF-8?q?=E9=99=A4=E5=8E=86=E5=8F=B2=E5=AE=8C=E6=95=B4=206+1=20=E7=BB=84?=
+ =?UTF-8?q?=E5=90=88=EF=BC=88=E9=BB=98=E8=AE=A4=E5=85=B3=E9=97=AD=EF=BC=89?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- Config/参数区新增 exclude_history_full（默认 False）；一致性测试守护默认值。
+- ConstraintContext 新增 history_full；build_context 仅在开启时构建，
+  默认关闭时为空集，行为与之前完全一致（v6 基线 PASS）。
+- 生成流程（普通配额采样 + 大众度软排序两条路径）在通过现有约束后比对
+  (红球组合, 蓝球)，完整 6+1 命中则拒绝重试并计入 history_excluded；
+  连续失败达 max(50,20*k) 次自动降级并 warning，避免 0 注/死循环；
+  软排序路径补齐时优先换不命中历史的蓝球。
+- walk-forward 由调用方只传 draws[:t] 构建上下文，回测无未来泄漏。
+- tests/test_history_exclude.py：11 项（默认不变、开启后不在历史集合、
+  红同蓝不同不排除、精确命中被拒、软排序路径、空历史、降级、前缀无泄漏、回测无泄漏）。
+  全量 105 项通过；v6 基线 PASS（默认关闭）。
+- README/运行说明写明：默认关闭、只排完整 6+1、不提高中奖概率（产品约束）。
+---
+ README.md                                     |   5 +
+ ssq/config.py                                 |   2 +
+ ssq/constraints.py                            |   2 +
+ ssq/generator.py                              |  65 ++++++++-
+ ssq_last_last.py                              |   7 +
+ tests/test_config_consistency.py              |   2 +
+ tests/test_history_exclude.py                 | 138 ++++++++++++++++++
+ ...0\350\241\214\350\257\264\346\230\216.txt" |   2 +
+ 8 files changed, 219 insertions(+), 4 deletions(-)
+ create mode 100644 tests/test_history_exclude.py
+
+diff --git a/README.md b/README.md
+index 618da1e..e469544 100644
+--- a/README.md
++++ b/README.md
+@@ -197,6 +197,7 @@ python3 fetch_draws.py --by-year --sleep 0.3   # 按年扫描，显式核对每
+ | `enable_dedupe` | True | 同一期内红球组合唯一 | — |
+ | `ticket_overlap_max` | None（关闭） | 任意两注红球最多重合几个；开启后逐注比较，超限重试，连续失败达预算自动降级 | — |
+ | `unique_blue` | False（关闭） | 各注蓝球互不相同；可选蓝球少于注数时自动关闭 | — |
++| `exclude_history_full` | False（关闭） | 不生成与历史中奖号码**完整 6+1 完全相同**的注；红球相同、蓝球不同**不排除** | — |
+ 
+ > **窗口选择**：43 期窗口的最大和值只有 141，不足以定和值上界；和值/连号属于
+ > 「形态硬边界」，必须用全量历史定。冷热是短期状态量，池子仍按 43 期构建，
+@@ -209,6 +210,10 @@ python3 fetch_draws.py --by-year --sleep 0.3   # 按年扫描，显式核对每
+ v4（方案 C，数据到 2026143）合法空间 845,156 / 覆盖率 75.41%。
+ 区间内可行冷热构成 17 种（受当期池容量限制）。
+ 
++> **`exclude_history_full` 说明**：默认关闭；开启后只排除“6 红 + 蓝球”与历史某一期完全相同的组合
++> （2104 期里只有 0 对完整重复，实际影响极小），**不排除红球相同、蓝球不同**的组合。
++> 它是产品约束（避免与历史号码雷同），**不改变单注中奖概率，也不宣称提高中奖率**。
++
+ > **有效约束 8 条**：`RED_ODD_EVEN / RED_ZONE / RED_REPEAT / RED_CONSEC / RED_SUM /
+ > RED_AC / RED_HWC / RED_HIGH_FREQ`。`RED_SINGLE_MISS` 因遗漏已封顶而恒真
+ > （启动自检报 `DEAD_FILTER`），**不产生任何过滤**，故不计入有效约束。
+diff --git a/ssq/config.py b/ssq/config.py
+index 74b654a..3bf77bd 100644
+--- a/ssq/config.py
++++ b/ssq/config.py
+@@ -109,6 +109,8 @@ class Config:
+     # ---- 注间分散度（默认关闭，保持旧行为）----
+     ticket_overlap_max: Optional[int] = None   # 任意两注红球最多重合个数；None=不限制
+     unique_blue: bool = False                  # True=各注蓝球互不相同
++    # ---- 历史完整组合排除（默认关闭；只排 6+1，不排红同蓝不同）----
++    exclude_history_full: bool = False
+     sampler: str = "quota"
+     candidate_pool_size: int = 2000
+     score_temperature: float = 1.0
+diff --git a/ssq/constraints.py b/ssq/constraints.py
+index 2a08449..646a5bf 100644
+--- a/ssq/constraints.py
++++ b/ssq/constraints.py
+@@ -21,6 +21,8 @@ class ConstraintContext:
+     draws_len: int = 0
+     profile: object = None
+     blue_miss: Optional[Mapping[int, int]] = None
++    # 历史完整 6+1 组合集合（仅当 cfg.exclude_history_full=True 时非空）
++    history_full: FrozenSet[Tuple[Tuple[int, ...], int]] = frozenset()
+ 
+ 
+ @dataclass(frozen=True)
+diff --git a/ssq/generator.py b/ssq/generator.py
+index cedda8c..3818d26 100644
+--- a/ssq/generator.py
++++ b/ssq/generator.py
+@@ -70,6 +70,40 @@ class _Dispersion:
+             self.limit, self.unique = None, False
+ 
+ 
++class _HistoryGuard:
++    """历史完整 6+1 排除：只比对 (红球组合, 蓝球) 完全相同的注。
++
++    默认关闭（cfg.exclude_history_full=False）时不产生任何拒绝。
++    历史集合来自生成上下文；walk-forward 场景由调用方只传目标期之前的数据。
++    连续失败达预算后自动降级，保证不会 0 注或死循环。
++    """
++
++    def __init__(self, cfg: Config, ctx: "ConstraintContext", res: "GenerationResult"):
++        self.enabled = bool(cfg.exclude_history_full)
++        self.history = ctx.history_full if self.enabled else frozenset()
++        self.budget = max(50, 20 * max(1, cfg.generate_count))
++        self.rejects = 0
++        self.res = res
++
++    @property
++    def active(self) -> bool:
++        return self.enabled
++
++    def hit(self, red: Tuple[int, ...], blue: int) -> bool:
++        return self.active and (tuple(red), int(blue)) in self.history
++
++    def note_reject(self) -> None:
++        self.rejects += 1
++        self.res.history_excluded += 1
++        if self.active and self.rejects >= self.budget:
++            self.res.warnings.append(
++                f"历史完整组合排除连续失败 {self.rejects} 次（预算 {self.budget}），"
++                f"已降级为不排除，避免凑不满注数")
++            self.res.history_relaxed = True
++            self.res.fallbacks += 1
++            self.enabled = False
++
++
+ @dataclass
+ class GenerationResult:
+     tickets: List[Tuple[int, ...]]
+@@ -84,15 +118,21 @@ class GenerationResult:
+     hwc_relaxed: bool = False
+     dispersion_rejected: int = 0
+     dispersion_relaxed: bool = False
++    history_excluded: int = 0
++    history_relaxed: bool = False
+ 
+ 
+ def build_context(draws: Sequence[Draw], cfg: Config) -> ConstraintContext:
+     cfg = cfg.resolve()
+     prof = build_profile(draws, cfg)
+     last = tuple(sorted(int(v) for v in draws[-1][0])) if draws else ()
++    hist = frozenset(
++        (tuple(sorted(int(v) for v in reds)), int(blue)) for reds, blue in draws
++    ) if cfg.exclude_history_full else frozenset()
+     return ConstraintContext(miss=prof.red, last_red=last, cfg=cfg,
+                              high_freq=prof.high_freq, draws_len=len(draws),
+-                             profile=prof, blue_miss=prof.blue)
++                             profile=prof, blue_miss=prof.blue,
++                             history_full=hist)
+ 
+ 
+ def generate(cfg: Config, ctx: ConstraintContext, *, k: Optional[int] = None,
+@@ -134,6 +174,7 @@ def generate(cfg: Config, ctx: ConstraintContext, *, k: Optional[int] = None,
+         return _generate_scored(cfg, ctx, k, rng, res, counter, preds, sampler, scorer, blues)
+ 
+     disp = _Dispersion(eff_cfg, k, blues, res)
++    hist = _HistoryGuard(cfg, ctx, res)
+     seen = set()
+     while len(res.tickets) < k and res.attempts < cfg.max_try_times:
+         try:
+@@ -159,6 +200,9 @@ def generate(cfg: Config, ctx: ConstraintContext, *, k: Optional[int] = None,
+                 continue
+             seen.add(red)
+         blue = rng.choice(blues)
++        if hist.hit(red, blue):
++            hist.note_reject()
++            continue
+         if not disp.ok(res.tickets, res.blues, red, blue):
+             disp.note_reject(res)
+             continue
+@@ -208,10 +252,15 @@ def _generate_scored(cfg, ctx, k, rng, res, counter, preds, sampler, scorer, blu
+         norm = [(((v - mu) / sd) if sd > 0 else 0.0, r) for v, r in scored]
+         lam = -1.0 / max(1e-9, float(cfg.score_temperature))
+         disp = _Dispersion(cfg, k, blues, res)
+-        want = min(len(norm), k * 3 if disp.active else k)
++        hist = _HistoryGuard(cfg, ctx, res)
++        want = min(len(norm), k * 3 if (disp.active or hist.active) else k)
+         pending: List[Tuple[int, ...]] = []
+         for _z, red in weighted_sample(norm, want, rng, lam):
+             blue = rng.choice(list(blues))
++            if hist.hit(red, blue):
++                hist.note_reject()
++                pending.append(red)
++                continue
+             if disp.ok(res.tickets, res.blues, red, blue):
+                 res.tickets.append(red)
+                 res.blues.append(blue)
+@@ -220,13 +269,21 @@ def _generate_scored(cfg, ctx, k, rng, res, counter, preds, sampler, scorer, blu
+                 pending.append(red)
+             if len(res.tickets) >= k:
+                 break
+-        for red in pending:                  # 降级补齐：候选不够时放宽分散约束，保证注数
++        for red in pending:                  # 降级补齐：候选不够时放宽约束，保证注数
+             if len(res.tickets) >= k:
+                 break
+             if red in res.tickets:
+                 continue
++            blue = rng.choice(list(blues))
++            if hist.hit(red, blue):
++                alt = [b for b in blues if not hist.hit(red, b)]
++                if alt:
++                    blue = rng.choice(alt)
++                else:
++                    res.history_relaxed = True
++                    res.warnings.append("该注所有可选蓝球都会命中历史完整组合，已放宽")
+             res.tickets.append(red)
+-            res.blues.append(rng.choice(list(blues)))
++            res.blues.append(blue)
+             res.dispersion_relaxed = True
+         if res.dispersion_relaxed and disp.active:
+             res.warnings.append("候选池内可用注不足，已放宽注间分散约束补齐注数")
+diff --git a/ssq_last_last.py b/ssq_last_last.py
+index f1ff8ff..dc8d993 100644
+--- a/ssq_last_last.py
++++ b/ssq_last_last.py
+@@ -172,6 +172,12 @@ ticket_overlap_max = None      # 任意两注红球最多重合几个；1=最多
+                                # 连续失败达预算（max(20,10*k) 次）会自动降级，避免凑不满注数
+ unique_blue: bool = False      # True=各注蓝球互不相同；可选蓝球少于注数时自动关闭
+ 
++# -------- 历史完整组合排除（默认关闭；只排 6+1，不排红同蓝不同） --------
++exclude_history_full: bool = False  # True=不生成与历史中奖号码「完全 6+1 相同」的注
++                                    # 注意：这是产品约束（避免与历史号码雷同），
++                                    #      只排除完整 6+1；红球相同、蓝球不同照常允许；
++                                    #      不改变单注中奖概率，不宣称提高中奖率
++
+ # -------- 大众度模块（只降低分奖风险，不提高中奖率） --------
+ enable_mass_module: bool = True    # True=按大众度加权抽号（偏向冷门组合）；False=纯随机
+ mass_candidate_pool: int = 2000    # 候选池大小：先攒这么多合法注，再按大众度加权无放回抽
+@@ -209,6 +215,7 @@ def config_from_globals() -> Config:
+         generate_count=generate_count, max_try_times=max_try_times,
+         dedupe=bool(enable_dedupe),
+         ticket_overlap_max=ticket_overlap_max, unique_blue=bool(unique_blue),
++        exclude_history_full=bool(exclude_history_full),
+     ).resolve()
+ 
+ 
+diff --git a/tests/test_config_consistency.py b/tests/test_config_consistency.py
+index e607f82..0704045 100644
+--- a/tests/test_config_consistency.py
++++ b/tests/test_config_consistency.py
+@@ -37,6 +37,8 @@ class TestParamConsistency(unittest.TestCase):
+         self.assertEqual((cfg.min_repeat, cfg.max_repeat), (0, 3))
+         self.assertEqual((cfg.ac_min, cfg.ac_max), (5, 10))
+         self.assertEqual(cfg.min_need_high_freq_num, 1)
++        # 历史完整组合排除：默认关闭
++        self.assertFalse(cfg.exclude_history_full)
+ 
+     def test_hwc_ranges_can_sum_to_six(self):
+         cfg = Config().resolve()
+diff --git a/tests/test_history_exclude.py b/tests/test_history_exclude.py
+new file mode 100644
+index 0000000..183ccf3
+--- /dev/null
++++ b/tests/test_history_exclude.py
+@@ -0,0 +1,138 @@
++# -*- coding: utf-8 -*-
++"""历史完整 6+1 排除（exclude_history_full）测试。"""
++import unittest
++from dataclasses import replace
++
++import ssq_last_last as app
++from ssq.config import Config
++from ssq.generator import (_HistoryGuard, GenerationResult, build_context,
++                           generate)
++from ssq.metrics import count_zone  # noqa: F401  （保持与其它测试一致的导入风格）
++
++DRAWS = app.history_draws[-600:]
++
++
++class TestConfig(unittest.TestCase):
++    def test_default_off(self):
++        self.assertFalse(Config().exclude_history_full)
++        self.assertFalse(app.config_from_globals().exclude_history_full)
++
++    def test_context_history_only_when_enabled(self):
++        cfg = app.config_from_globals()
++        self.assertEqual(len(build_context(DRAWS, cfg).history_full), 0)
++        on = replace(cfg, exclude_history_full=True)
++        hist = build_context(DRAWS, on).history_full
++        self.assertEqual(len(hist), len(DRAWS))
++        last = tuple(int(x) for x in DRAWS[-1][0])
++        self.assertIn((last, int(DRAWS[-1][1])), hist)
++
++
++class TestGeneration(unittest.TestCase):
++    def test_default_unchanged(self):
++        cfg = replace(app.config_from_globals(), seed=3)
++        a = generate(cfg, build_context(DRAWS, cfg), k=3)
++        b = generate(replace(cfg, exclude_history_full=False),
++                     build_context(DRAWS, cfg), k=3)
++        self.assertEqual(a.tickets, b.tickets)
++        self.assertEqual(a.blues, b.blues)
++        self.assertEqual(a.history_excluded, 0)
++        self.assertFalse(a.history_relaxed)
++
++    def test_generated_not_in_history(self):
++        cfg = replace(app.config_from_globals(), exclude_history_full=True)
++        ctx = build_context(DRAWS, cfg)
++        hist = ctx.history_full
++        for seed in range(10):
++            res = generate(replace(cfg, seed=seed), ctx, k=3)
++            self.assertEqual(len(res.tickets), 3)
++            for red, blue in zip(res.tickets, res.blues):
++                self.assertNotIn((tuple(red), int(blue)), hist)
++
++    def test_same_red_different_blue_allowed(self):
++        """蓝球固定为 5：历史里放 (同一红球, 6) 不应影响结果。"""
++        base = replace(app.config_from_globals(), seed=7, blue_min=5, blue_max=5)
++        plain = generate(base, build_context(DRAWS, base), k=1)
++        red = tuple(plain.tickets[0])
++        cfg = replace(base, exclude_history_full=True)
++        ctx = replace(build_context(DRAWS, cfg),
++                      history_full=frozenset({(red, 6)}))
++        res = generate(cfg, ctx, k=1)
++        self.assertEqual((tuple(res.tickets[0]), res.blues[0]), (red, 5))
++        self.assertEqual(res.history_excluded, 0)
++
++    def test_exact_full_match_excluded(self):
++        """历史里放 (红, 5)，同样 seed 下该注必须被拒绝并换号。"""
++        base = replace(app.config_from_globals(), seed=7, blue_min=5, blue_max=5)
++        plain = generate(base, build_context(DRAWS, base), k=1)
++        red = tuple(plain.tickets[0])
++        cfg = replace(base, exclude_history_full=True)
++        ctx = replace(build_context(DRAWS, cfg),
++                      history_full=frozenset({(red, 5)}))
++        res = generate(cfg, ctx, k=1)
++        self.assertEqual(len(res.tickets), 1)
++        self.assertNotEqual((tuple(res.tickets[0]), res.blues[0]), (red, 5))
++        self.assertGreaterEqual(res.history_excluded, 1)
++
++    def test_scored_path_respects_exclusion(self):
++        class _Scorer:
++            def score(self, red):
++                return float(sum(red)), []
++
++        base = replace(app.config_from_globals(), seed=11, blue_min=5, blue_max=5)
++        plain = generate(base, build_context(DRAWS, base), k=1, scorer=_Scorer())
++        red = tuple(plain.tickets[0])
++        cfg = replace(base, exclude_history_full=True, candidate_pool_size=200)
++        ctx = replace(build_context(DRAWS, cfg),
++                      history_full=frozenset({(red, 5)}))
++        res = generate(cfg, ctx, k=1, scorer=_Scorer())
++        self.assertEqual(len(res.tickets), 1)
++        self.assertNotEqual((tuple(res.tickets[0]), res.blues[0]), (red, 5))
++
++    def test_empty_history_ok(self):
++        cfg = replace(app.config_from_globals(), seed=1, exclude_history_full=True)
++        ctx = replace(build_context(DRAWS, cfg), history_full=frozenset())
++        res = generate(cfg, ctx, k=3)
++        self.assertEqual(len(res.tickets), 3)
++        self.assertEqual(res.history_excluded, 0)
++
++
++class TestDegrade(unittest.TestCase):
++    def test_budget_relaxes(self):
++        cfg = replace(app.config_from_globals(), generate_count=1,
++                      exclude_history_full=True)
++        ctx = replace(build_context(DRAWS, cfg), history_full=frozenset({((1, 2, 3, 4, 5, 6), 5)}))
++        res = GenerationResult(tickets=[])
++        guard = _HistoryGuard(cfg, ctx, res)
++        for _ in range(guard.budget):
++            guard.note_reject()
++        self.assertFalse(guard.active)
++        self.assertTrue(res.history_relaxed)
++        self.assertEqual(res.history_excluded, guard.budget)
++
++
++class TestWalkForwardNoLeak(unittest.TestCase):
++    def test_context_uses_prefix_only(self):
++        cfg = replace(app.config_from_globals(), exclude_history_full=True)
++        t = len(DRAWS) - 5
++        ctx = build_context(DRAWS[:t], cfg)
++        prefix = {(tuple(int(x) for x in r), int(b)) for r, b in DRAWS[:t]}
++        self.assertEqual(ctx.history_full, frozenset(prefix))
++        for r, b in DRAWS[t:]:
++            self.assertNotIn((tuple(int(x) for x in r), int(b)), ctx.history_full)
++
++    def test_backtest_does_not_use_future(self):
++        cfg = replace(app.config_from_globals(), exclude_history_full=True,
++                      max_try_times=20000)
++        from ssq.backtest import run_backtest
++        rep = run_backtest(app.history_draws, cfg, k=1, start=len(app.history_draws) - 8, seed=5)
++        for idx, period in enumerate(rep.per_period):
++            if not period.predicted:
++                continue
++            t = len(app.history_draws) - 8 + idx
++            hist = {(tuple(int(x) for x in r), int(b)) for r, b in app.history_draws[:t]}
++            for red, blue in period.predicted:
++                self.assertNotIn((tuple(red), int(blue)), hist)
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git "a/\350\277\220\350\241\214\350\257\264\346\230\216.txt" "b/\350\277\220\350\241\214\350\257\264\346\230\216.txt"
+index 5d48885..b18ad1b 100644
+--- "a/\350\277\220\350\241\214\350\257\264\346\230\216.txt"
++++ "b/\350\277\220\350\241\214\350\257\264\346\230\216.txt"
+@@ -45,6 +45,8 @@
+   注间分散度 A/B（2058 期 × 3 注 × 4 seed）：中奖率 6.370%→6.536%（Δ+0.166pp，各 seed
+   |z|<0.9，不显著），注间平均重合 1.10→0.63、Jaccard 0.108→0.057，唯一率 99.75%→99.66%，
+   接受率 0.776→0.472，0 注期数均为 0；参数 ticket_overlap_max / unique_blue 默认关闭。
++  exclude_history_full（默认关闭）：开启后不生成与历史完整 6+1 完全相同的注；
++  只排完整组合，红球相同蓝球不同不排；属产品约束，不改变中奖概率。
+   D1 覆盖口径 A/B（2061 期 × 4 seed × 3 注，2104 期数据复核）：
+   联合覆盖 75.45%→86.61%（+11.16pp），合法空间 827,790→947,631（占全空间 85.56%），
+   形态熵 13.494→13.876，接受率 0.7741→0.8795，
+-- 
+2.47.3
+
