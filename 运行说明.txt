@@ -88,3 +88,16 @@
   非线性 MLP：AUC 0.5013（0.4993~0.5030，p 0.305~0.804），log loss 0.47502，
   top6 命中 1.0894，中奖率 6.539%；配对差 ΔAUC=+0.0034，仅 1/4 seed 边缘显著（p=0.038）。
   结论：两档都没有可用信号（95%CI 跨 0.5、LogLoss 不及常数基准），未接入默认生成器。
+
+十、单式 + 复式 CLI（ssq_cli.py）
+  python3 ssq_cli.py                               # 默认 3 注单式，行为与主程序一致
+  python3 ssq_cli.py --single-count 5
+  python3 ssq_cli.py --compound-red 7 --compound-blue 1        # 7+1：7 注 / 14 元
+  python3 ssq_cli.py --compound-red 8 --compound-blue 2 --compound-count 2
+  python3 ssq_cli.py --compound-red 7 --compound-blue 3 --compound-d1 strict
+  python3 ssq_cli.py --compound-red 7 --expand-compound         # 展开底层每一注
+  python3 ssq_cli.py --interactive                              # 交互输入（有默认值与校验）
+  规则：展开注数=C(红,6)*蓝，成本 2 元/注；>100 注直接报错；strict 只允许 ≤50 注；
+        6+1 视为单式；best=通过率最高，strict=底层每注都必须过 D1；
+        exclude_history_full=True 时底层任一注命中历史则整张拒绝，不降级；
+        复式不改变任何一注的中奖概率，请理性小额娱乐。

@@ -178,6 +178,13 @@ exclude_history_full: bool = False  # True=不生成与历史中奖号码「完�
                                     #      只排除完整 6+1；红球相同、蓝球不同照常允许；
                                     #      不改变单注中奖概率，不宣称提高中奖率
 
+# -------- 复式（默认不生成；红>6 或 蓝>1 才算复式） --------
+compound_red: int = 0          # 复式红球个数 6–20；0=不复式（6+1 视为单式）
+compound_blue: int = 0         # 复式蓝球个数 1–16；0=不复式
+compound_count: int = 1        # 复式张数
+compound_mode = "best"         # "best"=D1 通过率最高；"strict"=底层每注都必须过 D1
+                               # 展开注数=C(红,6)*蓝，>100 注报错；strict 仅允许 ≤50 注
+
 # -------- 大众度模块（只降低分奖风险，不提高中奖率） --------
 enable_mass_module: bool = True    # True=按大众度加权抽号（偏向冷门组合）；False=纯随机
 mass_candidate_pool: int = 2000    # 候选池大小：先攒这么多合法注，再按大众度加权无放回抽
@@ -216,6 +223,8 @@ def config_from_globals() -> Config:
         dedupe=bool(enable_dedupe),
         ticket_overlap_max=ticket_overlap_max, unique_blue=bool(unique_blue),
         exclude_history_full=bool(exclude_history_full),
+        compound_red=compound_red, compound_blue=compound_blue,
+        compound_count=compound_count, compound_mode=compound_mode,
     ).resolve()
 
 

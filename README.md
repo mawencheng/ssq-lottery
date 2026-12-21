@@ -55,6 +55,10 @@ python3 param_sweep.py
 # 大众度模块独立验收（约束/显著性/可复现）
 python3 verify_mass_acceptance.py
 
+# 单式 + 复式（默认 3 注单式；复式需显式传参）
+python3 ssq_cli.py
+python3 ssq_cli.py --compound-red 7 --compound-blue 1
+
 # 号码级在线学习（只检验是否存在信号，不接入默认生成器）
 python3 online_learning.py
 
@@ -79,6 +83,7 @@ ab_backtest.py              冷热配额 A/B 回测（中奖率 / 形态覆盖 /
 ab_relax.py                 方案 C A/B 回测（v3 默认 vs 方案 C + holdout 验证）
 ab_d1.py                    D1 覆盖口径 A/B（C vs D1：覆盖率/合法空间/形态熵/接受率/中奖率）
 param_sweep.py              高频阈值 / AC 上限参数扫描
+ssq_cli.py                  单式 + 复式 CLI（--interactive / --expand-compound）
 prob_calc.py                概率与期望计算器（CLI）
 online_learning.py          号码级在线学习回测（分析工具，不参与生成）
 draws.csv                   历史开奖数据（外置，见 §3）
@@ -97,6 +102,7 @@ ssq/                        算法主体（单向分层）
   probability.py            概率层：六奖级精确概率（Fraction）
   ev.py                     期望层：固定奖精确 + 浮动奖估算
   learning.py               学习层：号码级特征 + 在线逻辑回归 + 逐期 walk-forward（仅分析）
+  compound.py               复式层：展开计数/成本、D1 通过率、best/strict 选号
 tests/                      单元测试（概率/回测/参数一致性/冷热边界/数据/打分/在线学习）
 backtest_out/               回测结果（逐期明细 + 汇总 + A/B + 参数扫描）
 baseline/
@@ -198,6 +204,8 @@ python3 fetch_draws.py --by-year --sleep 0.3   # 按年扫描，显式核对每�
 | `ticket_overlap_max` | None（关闭） | 任意两注红球最多重合几个；开启后逐注比较，超限重试，连续失败达预算自动降级 | — |
 | `unique_blue` | False（关闭） | 各注蓝球互不相同；可选蓝球少于注数时自动关闭 | — |
 | `exclude_history_full` | False（关闭） | 不生成与历史中奖号码**完整 6+1 完全相同**的注；红球相同、蓝球不同**不排除** | — |
+| `compound_red` / `compound_blue` | 0 / 0（不复式） | 复式红 6–20、蓝 1–16；6+1 视为单式 | 展开 ≤100 注 |
+| `compound_count` / `compound_mode` | 1 / `best` | 复式张数 / D1 口径（best、strict） | strict ≤50 注 |
 
 > **窗口选择**：43 期窗口的最大和值只有 141，不足以定和值上界；和值/连号属于
 > 「形态硬边界」，必须用全量历史定。冷热是短期状态量，池子仍按 43 期构建，
@@ -611,3 +619,53 @@ MLP 拟合 XOR（证明非线性通路生效）、L2 衰减、可运行、同 se
 对应测试 `tests/test_dispersion.py`（12 项）：重合上限、蓝球唯一、两者叠加、
 单注不受影响、蓝球池不足降级、数学不可行提前关闭、重试预算降级、预算耗尽不死循环、
 默认关闭时行为不变。
+
+---
+
+## 12. 单式 + 复式 CLI（`ssq_cli.py`，参数可命令行/交互）
+
+```bash
+python3 ssq_cli.py                                        # 默认 3 注单式（行为不变）
+python3 ssq_cli.py --single-count 5                       # 改单式注数
+python3 ssq_cli.py --compound-red 7 --compound-blue 1     # 7+1 复式（7 注，14 元）
+python3 ssq_cli.py --compound-red 8 --compound-blue 2 --compound-count 2
+python3 ssq_cli.py --compound-red 7 --compound-blue 3 --compound-d1 strict
+python3 ssq_cli.py --compound-red 7 --expand-compound     # 列出底层每一注
+python3 ssq_cli.py --interactive                          # 交互输入（带默认值与校验）
+```
+
+参数（默认值 = 不生成复式，旧行为不变）：
+
+| 参数 | 默认 | 含义 |
+|---|---|---|
+| `--single-count` | 3 | 单式注数 |
+| `--compound-red` | 不传（不复式） | 复式红球个数 6–20；**6+1 视为单式**，红>6 或 蓝>1 才算复式 |
+| `--compound-blue` | 不传（不复式） | 复式蓝球个数 1–16 |
+| `--compound-count` | 1 | 复式张数（多张之间不能完全相同） |
+| `--compound-d1` | `best` | `best`=D1 通过率最高；`strict`=底层每注都必须过 D1 |
+| `--expand-compound` | 关 | 展开列出底层每一注 |
+
+**展开注数与成本**：展开 = C(红,6) × 蓝，成本 2 元/注。
+例：7+1 = 7 注 / 14 元；6+2 = 2 注 / 4 元；7+3 = 21 注 / 42 元。
+
+**限制（超限直接报错，不静默降级）**：
+
+- 展开 **>100 注** → 报错（如 8+16=448 注）；
+- `strict` 口径只允许 **≤50 注** → 超限报错（如 9+1=84 注）；
+- 6+1 用复式参数会报“属于单式”。
+
+**D1 判定**：复用现有约束与同一个 context，对每个 6 红子集 × 每个蓝球调用
+`check_one_ticket_red` / `check_blue`：
+
+- `best`：采 200 组候选，取通过率最高的一组；同率时优先“覆盖号码多、与单式/已有复式重合少”，
+  报告“通过数/总数”；
+- `strict`：只接受全部底层单注都通过 D1 的复式，2000 组预算内找不到就明确报错。
+
+**历史完整 6+1 排除**（`exclude_history_full=True` 时）：复式拆开后的任一底层单注命中历史，
+整张候选直接拒绝；预算内找不到就报错，**不会降级返回命中历史的复式**。
+
+输出：单式表与原主程序一致；每张复式给出红/蓝号码、展开注数、成本、D1 通过率、历史重复数（应为 0）、
+与单式最大重合；`--expand-compound` 才逐注展开。
+
+> ⚠️ 复式只是把多注打包成一张票，**不改变任何一注的中奖概率**，也不提高中奖率；
+> 成本随展开注数线性增长，请理性小额娱乐。

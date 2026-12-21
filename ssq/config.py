@@ -111,6 +111,11 @@ class Config:
     unique_blue: bool = False                  # True=各注蓝球互不相同
     # ---- 历史完整组合排除（默认关闭；只排 6+1，不排红同蓝不同）----
     exclude_history_full: bool = False
+    # ---- 复式（默认不生成；红>6 或 蓝>1 才算复式）----
+    compound_red: int = 0          # 0=不复式；6–20，=6 且 blue=1 视为单式
+    compound_blue: int = 0         # 0=不复式；1–16
+    compound_count: int = 1        # 复式张数
+    compound_mode: str = "best"    # best | strict
     sampler: str = "quota"
     candidate_pool_size: int = 2000
     score_temperature: float = 1.0
@@ -141,6 +146,22 @@ class Config:
         if self.ticket_overlap_max is not None and not (0 <= self.ticket_overlap_max <= 6):
             raise ConfigError("OVERLAP_RANGE", {"ticket_overlap_max": self.ticket_overlap_max},
                               "ticket_overlap_max 必须在 0~6 之间（None=不限制）")
+        if self.compound_red or self.compound_blue:
+            if not (6 <= self.compound_red <= 20):
+                raise ConfigError("COMPOUND_RED", {"compound_red": self.compound_red},
+                                  "compound_red 必须在 6~20（0=不复式）")
+            if not (1 <= self.compound_blue <= 16):
+                raise ConfigError("COMPOUND_BLUE", {"compound_blue": self.compound_blue},
+                                  "compound_blue 必须在 1~16（0=不复式）")
+            if self.compound_red == 6 and self.compound_blue == 1:
+                raise ConfigError("COMPOUND_IS_SINGLE", {},
+                                  "6+1 属于单式，不是复式；请调整 compound_red/blue")
+            if self.compound_count < 1:
+                raise ConfigError("COMPOUND_COUNT", {"compound_count": self.compound_count},
+                                  "compound_count 必须 ≥1")
+            if self.compound_mode not in ("best", "strict"):
+                raise ConfigError("COMPOUND_MODE", {"compound_mode": self.compound_mode},
+                                  "compound_mode 只支持 best / strict")
         for name, lo, hi in (("odd", self.min_odd, self.max_odd),
                              ("even", self.min_even, self.max_even)):
             if lo > hi:
