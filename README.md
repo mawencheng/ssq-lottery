@@ -24,6 +24,7 @@ python3 ssq_last_last.py
 
 ```bash
 python3 fetch_draws.py            # 抓取官网全部可得历史并合并进 draws.csv
+python3 fetch_draws.py --update   # 日常增量：补齐到最新已开奖期（幂等，同时补 prizes.csv）
 python3 fetch_draws.py --dry-run  # 只抓取与校验，不改 draws.csv
 ```
 
@@ -59,7 +60,13 @@ python3 online_learning.py
 
 # 注间分散度 A/B（默认 vs 重合≤1 + 蓝球唯一）
 python3 ab_dispersion.py
+
+# 日常增量更新（从最后一期之后补齐，幂等；无新数据不改文件）
+python3 fetch_draws.py --update
 ```
+
+**延伸阅读**：[技术文章：形态约束改变的是覆盖率，不是中奖概率](REPORT_D1.md)｜
+[测试报告](TEST_REPORT.md)｜[运行说明](运行说明.txt)
 
 ---
 

@@ -11,6 +11,8 @@
 
 三、更新历史数据（可选，需联网）
   python3 fetch_draws.py            # 抓取并合并进 draws.csv
+  python3 fetch_draws.py --update   # 日常增量：补齐到最新已开奖期（幂等；同时补 prizes.csv、同步期数）
+  python3 fetch_draws.py --update --dry-run  # 只看会追加哪几期，不写文件
   python3 fetch_draws.py --by-year  # 按年扫描，核对每年覆盖情况
   python3 fetch_draws.py --dry-run   # 只抓取校验，不改 draws.csv
   数据文件为 draws.csv，格式见 README.md 第 3 节。
