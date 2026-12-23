@@ -123,12 +123,17 @@ def stat_recent_report(draw_list: List, recent_n: int) -> Optional[dict]:
     }
 
 
+def mass_level(score: float) -> str:
+    """大众度分档：<0.35 低 / <0.55 中 / 否则 高（越低越不易撞号）。"""
+    return "低" if score < 0.35 else ("中" if score < 0.55 else "高")
+
+
 def render_mass_table(scored: Sequence[Tuple[List[int], int, float, List[str]]]) -> str:
     """“大众度一览”表（追加列，不改旧行文）。"""
     lines = ["\n【大众度一览】（越低越不易与他人撞号；仅用于降低分奖风险，不提高中奖率）"]
     lines.append(f"{'序号':<4}{'红球':<30}{'蓝球':<6}{'大众度':<8}主要理由")
     for i, (red, blue, sc, reasons) in enumerate(scored, 1):
         red_s = " ".join(f"{n:02d}" for n in red)
-        lvl = "低" if sc < 0.35 else ("中" if sc < 0.55 else "高")
+        lvl = mass_level(sc)
         lines.append(f"{i:<4}{red_s:<30}{blue:02d}    {sc:.3f}({lvl})  {'；'.join(reasons)}")
     return "\n".join(lines)

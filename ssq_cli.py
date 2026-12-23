@@ -25,6 +25,8 @@ import ssq_last_last as app  # noqa: E402
 from ssq.compound import (CompoundError, cost_of, expand_count,  # noqa: E402
                           generate_compounds, is_compound, render_plan,
                           validate)
+from ssq.report import mass_level  # noqa: E402
+from ssq.scoring import mass_score  # noqa: E402
 from ssq.metrics import (calc_ac_value, calc_odd_even,  # noqa: E402
                          count_consecutive_groups, count_hot_warm_cold,
                          count_repeat, count_zone)
@@ -208,7 +210,9 @@ def main(argv=None) -> int:
     print("=" * 92)
     print(f"双色球 CLI｜单式 {p['single_count']} 注｜"
           f"复式 {'开启' if p['compound_red'] else '关闭'}｜D1 口径 {p['mode']}")
-    print(f"上期开奖：红 {sorted(last_red)} 蓝 {last_blue:02d}")
+    last_mass = mass_score(last_red, last_blue)[0]
+    print(f"上期开奖：红 {sorted(last_red)} 蓝 {last_blue:02d}"
+          f"｜大众度：{last_mass:.3f}({mass_level(last_mass)})")
 
     tickets, scored = _singles(p["single_count"], red_miss, blue_miss, last_red, high_freq)
     _print_singles(tickets, scored, red_miss, blue_miss, last_red)

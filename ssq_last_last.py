@@ -46,7 +46,7 @@ from ssq.generator import (GenerationResult, NoValidBlue, build_context,  # noqa
                            generate, generate_scored)
 from ssq.scoring import (PATTERN_MODE, PATTERN_SKILL, mass_components,  # noqa: E402
                          mass_score, mass_baseline, pick_blue)
-from ssq.report import (ConfigIssue, audit, render_mass_table,  # noqa: E402
+from ssq.report import (ConfigIssue, audit, mass_level, render_mass_table,  # noqa: E402
                         stat_recent_report)
 from ssq.backtest import BacktestReport, PeriodResult, hypergeom_pmf, run_backtest  # noqa: E402
 
@@ -161,7 +161,7 @@ blue_miss_max: int = window_period  # 蓝球允许最大遗漏（= 遗漏窗口 
                                 #     启动自检报 DEAD_FILTER。想真正生效就填具体值（如 25）。
 
 # -------- 生成控制 --------
-generate_count: int = 2         # 生成多少注
+generate_count: int = 3         # 生成多少注
 max_try_times: int = 10000     # 最大尝试次数，防死循环（是“尝试预算”，与成功注数分开计量）
 enable_dedupe: bool = True     # True=对红球组合去重（同一注不重复出现）；False=保留重复（旧行为）
                                # 代价：需要更多尝试次数才能凑满目标注数；上限=合法空间大小
@@ -173,7 +173,7 @@ ticket_overlap_max = None      # 任意两注红球最多重合几个；1=最多
 unique_blue: bool = False      # True=各注蓝球互不相同；可选蓝球少于注数时自动关闭
 
 # -------- 历史完整组合排除（默认关闭；只排 6+1，不排红同蓝不同） --------
-exclude_history_full: bool = True  # True=不生成与历史中奖号码「完全 6+1 相同」的注
+exclude_history_full: bool = False  # True=不生成与历史中奖号码「完全 6+1 相同」的注
                                     # 注意：这是产品约束（避免与历史号码雷同），
                                     #      只排除完整 6+1；红球相同、蓝球不同照常允许；
                                     #      不改变单注中奖概率，不宣称提高中奖率
@@ -455,7 +455,9 @@ def main() -> None:
         print("  ↳ 提示：集合过小，开硬校验极易凑不出号，建议调低阈值或改用 topK")
 
     print("=" * 92)
-    print(f"上期开奖红球：{sorted(last_red)}，蓝球：{last_blue:02d}，和值{sum(last_red)}｜AC:{calc_ac_value(last_red)}")
+    last_mass, _last_mass_reasons = mass_score(last_red, last_blue)
+    print(f"上期开奖红球：{sorted(last_red)}，蓝球：{last_blue:02d}，和值{sum(last_red)}"
+          f"｜AC:{calc_ac_value(last_red)}｜大众度：{last_mass:.3f}({mass_level(last_mass)})")
 
     rep = stat_recent_report(history_draws, show_recent_cnt)
     if rep:
