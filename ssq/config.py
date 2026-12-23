@@ -102,15 +102,15 @@ class Config:
     blue_miss_min: int = 0
     blue_miss_max: Optional[int] = None
     # ---- 生成 ----
-    generate_count: int = 3
+    generate_count: int = 2
     max_try_times: int = 10000
     seed: Optional[int] = None
     dedupe: bool = True
     # ---- 注间分散度（默认关闭，保持旧行为）----
     ticket_overlap_max: Optional[int] = None   # 任意两注红球最多重合个数；None=不限制
     unique_blue: bool = False                  # True=各注蓝球互不相同
-    # ---- 历史完整组合排除（默认关闭；只排 6+1，不排红同蓝不同）----
-    exclude_history_full: bool = False
+    # ---- 历史完整组合排除（默认开启；只排 6+1，不排红同蓝不同）----
+    exclude_history_full: bool = True
     # ---- 复式（默认不生成；红>6 或 蓝>1 才算复式）----
     compound_red: int = 0          # 0=不复式；6–20，=6 且 blue=1 视为单式
     compound_blue: int = 0         # 0=不复式；1–16

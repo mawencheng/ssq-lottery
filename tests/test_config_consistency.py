@@ -37,8 +37,9 @@ class TestParamConsistency(unittest.TestCase):
         self.assertEqual((cfg.min_repeat, cfg.max_repeat), (0, 3))
         self.assertEqual((cfg.ac_min, cfg.ac_max), (5, 10))
         self.assertEqual(cfg.min_need_high_freq_num, 1)
-        # 历史完整组合排除：默认关闭
-        self.assertFalse(cfg.exclude_history_full)
+        # 历史完整组合排除：默认开启（2026-12 起）
+        self.assertTrue(cfg.exclude_history_full)
+        self.assertEqual(cfg.generate_count, 2)
         # 复式：默认不生成
         self.assertEqual((cfg.compound_red, cfg.compound_blue), (0, 0))
         self.assertEqual(cfg.compound_count, 1)

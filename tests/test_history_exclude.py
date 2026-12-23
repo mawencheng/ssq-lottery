@@ -13,30 +13,36 @@ DRAWS = app.history_draws[-600:]
 
 
 class TestConfig(unittest.TestCase):
-    def test_default_off(self):
-        self.assertFalse(Config().exclude_history_full)
-        self.assertFalse(app.config_from_globals().exclude_history_full)
+    def test_default_on(self):
+        self.assertTrue(Config().exclude_history_full)
+        self.assertTrue(app.config_from_globals().exclude_history_full)
+        self.assertEqual(Config().generate_count, 2)
 
     def test_context_history_only_when_enabled(self):
         cfg = app.config_from_globals()
-        self.assertEqual(len(build_context(DRAWS, cfg).history_full), 0)
-        on = replace(cfg, exclude_history_full=True)
-        hist = build_context(DRAWS, on).history_full
-        self.assertEqual(len(hist), len(DRAWS))
+        self.assertEqual(len(build_context(DRAWS, cfg).history_full), len(DRAWS))
+        off = replace(cfg, exclude_history_full=False)
+        self.assertEqual(len(build_context(DRAWS, off).history_full), 0)
+        hist = build_context(DRAWS, cfg).history_full
         last = tuple(int(x) for x in DRAWS[-1][0])
         self.assertIn((last, int(DRAWS[-1][1])), hist)
 
 
 class TestGeneration(unittest.TestCase):
-    def test_default_unchanged(self):
+    def test_default_enabled_same_as_explicit_true(self):
         cfg = replace(app.config_from_globals(), seed=3)
-        a = generate(cfg, build_context(DRAWS, cfg), k=3)
-        b = generate(replace(cfg, exclude_history_full=False),
-                     build_context(DRAWS, cfg), k=3)
+        a = generate(cfg, build_context(DRAWS, cfg), k=2)
+        b = generate(replace(cfg, exclude_history_full=True),
+                     build_context(DRAWS, cfg), k=2)
         self.assertEqual(a.tickets, b.tickets)
         self.assertEqual(a.blues, b.blues)
-        self.assertEqual(a.history_excluded, 0)
         self.assertFalse(a.history_relaxed)
+
+    def test_disabled_produces_no_rejection(self):
+        cfg = replace(app.config_from_globals(), seed=3, exclude_history_full=False)
+        res = generate(cfg, build_context(DRAWS, cfg), k=2)
+        self.assertEqual(res.history_excluded, 0)
+        self.assertFalse(res.history_relaxed)
 
     def test_generated_not_in_history(self):
         cfg = replace(app.config_from_globals(), exclude_history_full=True)

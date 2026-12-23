@@ -194,7 +194,7 @@ class TestCliParams(unittest.TestCase):
 
 class TestDefaultsUnchanged(unittest.TestCase):
     def test_config_and_app_defaults(self):
-        self.assertFalse(app.exclude_history_full)
+        self.assertTrue(app.exclude_history_full)   # 默认开启（2026-12 起）
         cfg = app.config_from_globals()
         self.assertEqual(cfg.compound_red, 0)
         self.assertEqual(cfg.compound_blue, 0)
