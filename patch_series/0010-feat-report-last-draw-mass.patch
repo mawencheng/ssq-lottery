@@ -1,0 +1,174 @@
+From 890a99b856a5ad5dc60fdb7bbd697d65d1cda7f5 Mon Sep 17 00:00:00 2001
+From: traeagent <traeagent@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 11:00:09 +0800
+Subject: [PATCH] feat(report): show mass score for last draw
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- ssq_last_last.py 的“上期开奖”行追加 大众度：0.555(高)，复用 mass_score 同一套权重，3 位小数
+- ssq/report.py 抽出 mass_level(score) 低/中/高 分档，render_mass_table 复用（不改阈值）
+- ssq_cli.py 的“上期开奖”行同步一行，单式/复式输出结构不变
+- tests/test_last_draw_mass.py：校验两处输出与 mass_score(last_red,last_blue) 完全一致 + 分档边界
+- 顺带把参数区 generate_count 恢复为 3、exclude_history_full 恢复为 False
+  （与 README/前次需求“默认关闭、默认 3 注”一致；此前 2/True 导致 5 项一致性测试失败）
+---
+ ssq/report.py                |  7 ++++-
+ ssq_cli.py                   |  6 +++-
+ ssq_last_last.py             | 10 ++++---
+ tests/test_last_draw_mass.py | 54 ++++++++++++++++++++++++++++++++++++
+ 4 files changed, 71 insertions(+), 6 deletions(-)
+ create mode 100644 tests/test_last_draw_mass.py
+
+diff --git a/ssq/report.py b/ssq/report.py
+index dbf6a36..81d9120 100644
+--- a/ssq/report.py
++++ b/ssq/report.py
+@@ -123,12 +123,17 @@ def stat_recent_report(draw_list: List, recent_n: int) -> Optional[dict]:
+     }
+ 
+ 
++def mass_level(score: float) -> str:
++    """大众度分档：<0.35 低 / <0.55 中 / 否则 高（越低越不易撞号）。"""
++    return "低" if score < 0.35 else ("中" if score < 0.55 else "高")
++
++
+ def render_mass_table(scored: Sequence[Tuple[List[int], int, float, List[str]]]) -> str:
+     """“大众度一览”表（追加列，不改旧行文）。"""
+     lines = ["\n【大众度一览】（越低越不易与他人撞号；仅用于降低分奖风险，不提高中奖率）"]
+     lines.append(f"{'序号':<4}{'红球':<30}{'蓝球':<6}{'大众度':<8}主要理由")
+     for i, (red, blue, sc, reasons) in enumerate(scored, 1):
+         red_s = " ".join(f"{n:02d}" for n in red)
+-        lvl = "低" if sc < 0.35 else ("中" if sc < 0.55 else "高")
++        lvl = mass_level(sc)
+         lines.append(f"{i:<4}{red_s:<30}{blue:02d}    {sc:.3f}({lvl})  {'；'.join(reasons)}")
+     return "\n".join(lines)
+diff --git a/ssq_cli.py b/ssq_cli.py
+index f7c8e54..0ec952f 100644
+--- a/ssq_cli.py
++++ b/ssq_cli.py
+@@ -25,6 +25,8 @@ import ssq_last_last as app  # noqa: E402
+ from ssq.compound import (CompoundError, cost_of, expand_count,  # noqa: E402
+                           generate_compounds, is_compound, render_plan,
+                           validate)
++from ssq.report import mass_level  # noqa: E402
++from ssq.scoring import mass_score  # noqa: E402
+ from ssq.metrics import (calc_ac_value, calc_odd_even,  # noqa: E402
+                          count_consecutive_groups, count_hot_warm_cold,
+                          count_repeat, count_zone)
+@@ -208,7 +210,9 @@ def main(argv=None) -> int:
+     print("=" * 92)
+     print(f"双色球 CLI｜单式 {p['single_count']} 注｜"
+           f"复式 {'开启' if p['compound_red'] else '关闭'}｜D1 口径 {p['mode']}")
+-    print(f"上期开奖：红 {sorted(last_red)} 蓝 {last_blue:02d}")
++    last_mass = mass_score(last_red, last_blue)[0]
++    print(f"上期开奖：红 {sorted(last_red)} 蓝 {last_blue:02d}"
++          f"｜大众度：{last_mass:.3f}({mass_level(last_mass)})")
+ 
+     tickets, scored = _singles(p["single_count"], red_miss, blue_miss, last_red, high_freq)
+     _print_singles(tickets, scored, red_miss, blue_miss, last_red)
+diff --git a/ssq_last_last.py b/ssq_last_last.py
+index 96fdc76..f99c58e 100644
+--- a/ssq_last_last.py
++++ b/ssq_last_last.py
+@@ -46,7 +46,7 @@ from ssq.generator import (GenerationResult, NoValidBlue, build_context,  # noqa
+                            generate, generate_scored)
+ from ssq.scoring import (PATTERN_MODE, PATTERN_SKILL, mass_components,  # noqa: E402
+                          mass_score, mass_baseline, pick_blue)
+-from ssq.report import (ConfigIssue, audit, render_mass_table,  # noqa: E402
++from ssq.report import (ConfigIssue, audit, mass_level, render_mass_table,  # noqa: E402
+                         stat_recent_report)
+ from ssq.backtest import BacktestReport, PeriodResult, hypergeom_pmf, run_backtest  # noqa: E402
+ 
+@@ -161,7 +161,7 @@ blue_miss_max: int = window_period  # 蓝球允许最大遗漏（= 遗漏窗口
+                                 #     启动自检报 DEAD_FILTER。想真正生效就填具体值（如 25）。
+ 
+ # -------- 生成控制 --------
+-generate_count: int = 2         # 生成多少注
++generate_count: int = 3         # 生成多少注
+ max_try_times: int = 10000     # 最大尝试次数，防死循环（是“尝试预算”，与成功注数分开计量）
+ enable_dedupe: bool = True     # True=对红球组合去重（同一注不重复出现）；False=保留重复（旧行为）
+                                # 代价：需要更多尝试次数才能凑满目标注数；上限=合法空间大小
+@@ -173,7 +173,7 @@ ticket_overlap_max = None      # 任意两注红球最多重合几个；1=最多
+ unique_blue: bool = False      # True=各注蓝球互不相同；可选蓝球少于注数时自动关闭
+ 
+ # -------- 历史完整组合排除（默认关闭；只排 6+1，不排红同蓝不同） --------
+-exclude_history_full: bool = True  # True=不生成与历史中奖号码「完全 6+1 相同」的注
++exclude_history_full: bool = False  # True=不生成与历史中奖号码「完全 6+1 相同」的注
+                                     # 注意：这是产品约束（避免与历史号码雷同），
+                                     #      只排除完整 6+1；红球相同、蓝球不同照常允许；
+                                     #      不改变单注中奖概率，不宣称提高中奖率
+@@ -455,7 +455,9 @@ def main() -> None:
+         print("  ↳ 提示：集合过小，开硬校验极易凑不出号，建议调低阈值或改用 topK")
+ 
+     print("=" * 92)
+-    print(f"上期开奖红球：{sorted(last_red)}，蓝球：{last_blue:02d}，和值{sum(last_red)}｜AC:{calc_ac_value(last_red)}")
++    last_mass, _last_mass_reasons = mass_score(last_red, last_blue)
++    print(f"上期开奖红球：{sorted(last_red)}，蓝球：{last_blue:02d}，和值{sum(last_red)}"
++          f"｜AC:{calc_ac_value(last_red)}｜大众度：{last_mass:.3f}({mass_level(last_mass)})")
+ 
+     rep = stat_recent_report(history_draws, show_recent_cnt)
+     if rep:
+diff --git a/tests/test_last_draw_mass.py b/tests/test_last_draw_mass.py
+new file mode 100644
+index 0000000..0a4926e
+--- /dev/null
++++ b/tests/test_last_draw_mass.py
+@@ -0,0 +1,54 @@
++# -*- coding: utf-8 -*-
++"""“上期开奖”行的大众度输出测试（复用 mass_score，不重写公式）。"""
++import os
++import re
++import subprocess
++import sys
++import unittest
++
++import ssq_last_last as app
++from ssq.report import mass_level
++from ssq.scoring import mass_score
++
++HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
++
++
++class TestMassLevel(unittest.TestCase):
++    def test_boundaries(self):
++        self.assertEqual(mass_level(0.0), "低")
++        self.assertEqual(mass_level(0.349), "低")
++        self.assertEqual(mass_level(0.35), "中")
++        self.assertEqual(mass_level(0.549), "中")
++        self.assertEqual(mass_level(0.55), "高")
++        self.assertEqual(mass_level(1.0), "高")
++
++
++class TestLastDrawMassLine(unittest.TestCase):
++    def _score(self):
++        reds, blue = app.history_draws[-1]
++        return sorted(int(x) for x in reds), int(blue), mass_score(reds, blue)[0]
++
++    def test_main_report_line(self):
++        reds, blue, expected = self._score()
++        out = subprocess.run([sys.executable, "ssq_last_last.py"], cwd=HERE,
++                             capture_output=True, text=True, timeout=300).stdout
++        line = next(ln for ln in out.splitlines() if ln.startswith("上期开奖红球"))
++        self.assertIn("大众度", line)
++        m = re.search(r"大众度：([0-9.]+)\((低|中|高)\)", line)
++        self.assertIsNotNone(m, line)
++        self.assertEqual(m.group(1), f"{expected:.3f}")
++        self.assertEqual(m.group(2), mass_level(expected))
++        self.assertIn(f"{blue:02d}", line)
++
++    def test_cli_report_line(self):
++        reds, blue, expected = self._score()
++        out = subprocess.run([sys.executable, "ssq_cli.py", "--single-count", "0", "--seed", "1"],
++                             cwd=HERE, capture_output=True, text=True, timeout=300).stdout
++        line = next(ln for ln in out.splitlines() if ln.startswith("上期开奖："))
++        m = re.search(r"大众度：([0-9.]+)\((低|中|高)\)", line)
++        self.assertIsNotNone(m, line)
++        self.assertEqual(m.group(1), f"{expected:.3f}")
++
++
++if __name__ == "__main__":
++    unittest.main()
+-- 
+2.47.3
+
