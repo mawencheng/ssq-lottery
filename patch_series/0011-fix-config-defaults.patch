@@ -1,0 +1,1182 @@
+From dbaf72bd07d7886eb05097421ea4a62e87f49653 Mon Sep 17 00:00:00 2001
+From: traeagent <traeagent@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 11:14:20 +0800
+Subject: [PATCH] fix(config): keep 2 tickets and history exclusion defaults
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- 参数区与 Config 默认统一为 generate_count=2、exclude_history_full=True；
+  ssq_cli 默认单式注数随参数区自动变为 2。
+- 一致性/历史排除/复式默认值测试改为断言新默认（默认开启、2 注）。
+- 新建 v7 基线（D1 + 2 注 + 排历史，数据到 2026146，seed 20241214）：
+  合法空间 947,631 / 定向空间 1,065,526 / 快照接受率 0.8636，check_baseline v7 PASS；
+  build_baseline 默认输出改为 v7，v6 保留并标注历史快照（实测仍 PASS）。
+- README §1/§4/§7/§12、运行说明 §6/§10 同步默认值与 v7 说明。
+- 全量 129 项测试通过；主程序冒烟出 2 注，上期行仍显示大众度 0.555(高)。
+---
+ README.md                                     |  46 +-
+ baseline/build_baseline.py                    |  13 +-
+ baseline/ssq_baseline_seed20241214_v7.json    | 840 ++++++++++++++++++
+ ssq/config.py                                 |   6 +-
+ ssq_last_last.py                              |   4 +-
+ tests/test_compound.py                        |   2 +-
+ tests/test_config_consistency.py              |   5 +-
+ tests/test_history_exclude.py                 |  30 +-
+ ...0\350\241\214\350\257\264\346\230\216.txt" |   8 +-
+ 9 files changed, 903 insertions(+), 51 deletions(-)
+ create mode 100644 baseline/ssq_baseline_seed20241214_v7.json
+
+diff --git a/README.md b/README.md
+index b2aba20..bbdf729 100644
+--- a/README.md
++++ b/README.md
+@@ -55,7 +55,7 @@ python3 param_sweep.py
+ # 大众度模块独立验收（约束/显著性/可复现）
+ python3 verify_mass_acceptance.py
+ 
+-# 单式 + 复式（默认 3 注单式；复式需显式传参）
++# 单式 + 复式（默认 2 注单式；复式需显式传参）
+ python3 ssq_cli.py
+ python3 ssq_cli.py --compound-red 7 --compound-blue 1
+ 
+@@ -203,7 +203,7 @@ python3 fetch_draws.py --by-year --sleep 0.3   # 按年扫描，显式核对每
+ | `enable_dedupe` | True | 同一期内红球组合唯一 | — |
+ | `ticket_overlap_max` | None（关闭） | 任意两注红球最多重合几个；开启后逐注比较，超限重试，连续失败达预算自动降级 | — |
+ | `unique_blue` | False（关闭） | 各注蓝球互不相同；可选蓝球少于注数时自动关闭 | — |
+-| `exclude_history_full` | False（关闭） | 不生成与历史中奖号码**完整 6+1 完全相同**的注；红球相同、蓝球不同**不排除** | — |
++| `exclude_history_full` | **True（默认开启）** | 不生成与历史中奖号码**完整 6+1 完全相同**的注；红球相同、蓝球不同**不排除** | — |
+ | `compound_red` / `compound_blue` | 0 / 0（不复式） | 复式红 6–20、蓝 1–16；6+1 视为单式 | 展开 ≤100 注 |
+ | `compound_count` / `compound_mode` | 1 / `best` | 复式张数 / D1 口径（best、strict） | strict ≤50 注 |
+ 
+@@ -211,14 +211,16 @@ python3 fetch_draws.py --by-year --sleep 0.3   # 按年扫描，显式核对每
+ > 「形态硬边界」，必须用全量历史定。冷热是短期状态量，池子仍按 43 期构建，
+ > 允许区间用 300 期/全量做稳健性复核（三者结论一致）。
+ 
+-**v6（当前基线，数据到 2026146 / 2104 期）** 最新一期全量枚举：**合法空间 947,631**
++**v7（当前基线，D1 + 2 注 + 历史完整 6+1 排除，数据到 2026146 / 2104 期）** 最新一期全量枚举：
++**合法空间 947,631**
+ （占 C(33,6) 的 85.56%；C 口径为 827,790），定向采样空间 1,065,526，快照接受率 0.8636，
+ 联合覆盖率 **86.61%**（C 为 75.45%）。
+-历史快照：v5（同为 D1 参数，数据到 2026144）合法空间 932,460 / 覆盖率 86.60%；
+-v4（方案 C，数据到 2026143）合法空间 845,156 / 覆盖率 75.41%。
++历史快照：v6（同参数、默认 3 注/不排历史，数据到 2026146）合法空间 947,631 / 快照接受率 0.8636；
++v5（数据到 2026144）合法空间 932,460 / 覆盖率 86.60%；v4（方案 C，数据到 2026143）845,156 / 75.41%。
++注：v7 与 v6 的差异只在「默认 2 注 + 历史排除开启」，不影响合法空间；两者 `check_baseline` 均 PASS。
+ 区间内可行冷热构成 17 种（受当期池容量限制）。
+ 
+-> **`exclude_history_full` 说明**：默认关闭；开启后只排除“6 红 + 蓝球”与历史某一期完全相同的组合
++> **`exclude_history_full` 说明**：**默认开启**（`True`）；只排除“6 红 + 蓝球”与历史某一期完全相同的组合
+ > （2104 期里只有 0 对完整重复，实际影响极小），**不排除红球相同、蓝球不同**的组合。
+ > 它是产品约束（避免与历史号码雷同），**不改变单注中奖概率，也不宣称提高中奖率**。
+ 
+@@ -328,21 +330,21 @@ python3 -m unittest discover -s tests -v                   # 单元测试
+ 
+ ## 7. 基线与新旧对照
+ 
+-| 指标 | v1（7 / 9 / 关闭去重） | v2（9 / 10 / 硬 3-2-1） | v3（9 / 10 / 冷热区间） | v4（方案 C） | v5（D1，2102 期） | v6（D1，2104 期，当前） |
+-|---|---|---|---|---|---|---|
+-| 定向采样空间 | 179,520 | 179,520 | 822,426 | 1,093,896 | 1,077,681 | 1,065,526 |
+-| 合法空间 | 89,891 | 96,223 | 445,273 | 845,156 | 932,460 | **947,631** |
+-| 高频集合大小 | 24 | 12 | 12 | 12 | 12 | 12 |
+-| AC 下限 / 重号上限 / 三区上限 | 6 / 2 / 4 | 6 / 2 / 4 | 6 / 2 / 4 | 6 / 2 / 4 | **5 / 3 / 5** | 5 / 3 / 5 |
+-| AC=10 是否允许 | 否 | 是 | 是 | 是 | 是 | 是 |
+-| 快照 n / 唯一注数 | 100,000 / 60,549 | 50,000 / 50,000 | 50,000 / 50,000 | 50,000 / 50,000 | 50,000 / 50,000 | 50,000 / 50,000 |
+-| 冷热构成 | 100% 3-2-1 | 100% 3-2-1 | 7 种区间构成 | 17 种区间构成 | 17 种区间构成 | 17 种区间构成 |
+-
+-六份基线都保留，互不覆盖。`check_baseline.py` 通过 `--baseline` 选择口径：
++| 指标 | v1（7 / 9 / 关闭去重） | v2（9 / 10 / 硬 3-2-1） | v3（9 / 10 / 冷热区间） | v4（方案 C） | v5（D1，2102 期） | v6（D1，2104 期） | v7（D1 + 2 注 + 排历史，当前） |
++|---|---|---|---|---|---|---|---|
++| 定向采样空间 | 179,520 | 179,520 | 822,426 | 1,093,896 | 1,077,681 | 1,065,526 | 1,065,526 |
++| 合法空间 | 89,891 | 96,223 | 445,273 | 845,156 | 932,460 | 947,631 | **947,631** |
++| 高频集合大小 | 24 | 12 | 12 | 12 | 12 | 12 | 12 |
++| AC 下限 / 重号上限 / 三区上限 | 6 / 2 / 4 | 6 / 2 / 4 | 6 / 2 / 4 | 6 / 2 / 4 | **5 / 3 / 5** | 5 / 3 / 5 | 5 / 3 / 5 |
++| AC=10 是否允许 | 否 | 是 | 是 | 是 | 是 | 是 | 是 |
++| 快照 n / 唯一注数 | 100,000 / 60,549 | 50,000 / 50,000 | 50,000 / 50,000 | 50,000 / 50,000 | 50,000 / 50,000 | 50,000 / 50,000 | 50,000 / 50,000 |
++| 冷热构成 | 100% 3-2-1 | 100% 3-2-1 | 7 种区间构成 | 17 种区间构成 | 17 种区间构成 | 17 种区间构成 | 17 种区间构成 |
++
++七份基线都保留，互不覆盖。`check_baseline.py` 通过 `--baseline` 选择口径：
+ v1/v2 使用单一 `hwc_must_equal`，v3 及以后使用 `hwc_allowed` 列表（区间内全部构成）。
+-**当前默认值必须用 v6**（数据到 2026146）；用 v5 及更早基线检查会 FAIL，这是**预期结果**
+-（参数或数据快照已变化，不是代码回归）。v5 与本次参数相同、只是数据快照停在 2102 期，
+-其 FAIL 完全由新增 2 期引起的数据漂移（冷热池/高频集合/重号分布变化）。
++**当前默认值必须用 v7**（D1 + 2 注 + 历史排除，数据到 2026146）；v6 同为 D1 且数据相同，
++只是默认 3 注 / 不排历史，`check_baseline` 实测仍 PASS，保留作历史快照。
++用 v5 及更早基线检查会 FAIL，这是**预期结果**（数据快照已变化，不是代码回归）。
+ 
+ ---
+ 
+@@ -625,7 +627,7 @@ MLP 拟合 XOR（证明非线性通路生效）、L2 衰减、可运行、同 se
+ ## 12. 单式 + 复式 CLI（`ssq_cli.py`，参数可命令行/交互）
+ 
+ ```bash
+-python3 ssq_cli.py                                        # 默认 3 注单式（行为不变）
++python3 ssq_cli.py                                        # 默认 2 注单式（与主程序一致）
+ python3 ssq_cli.py --single-count 5                       # 改单式注数
+ python3 ssq_cli.py --compound-red 7 --compound-blue 1     # 7+1 复式（7 注，14 元）
+ python3 ssq_cli.py --compound-red 8 --compound-blue 2 --compound-count 2
+@@ -638,7 +640,7 @@ python3 ssq_cli.py --interactive                          # 交互输入（带
+ 
+ | 参数 | 默认 | 含义 |
+ |---|---|---|
+-| `--single-count` | 3 | 单式注数 |
++| `--single-count` | 2 | 单式注数（与参数区 `generate_count` 一致） |
+ | `--compound-red` | 不传（不复式） | 复式红球个数 6–20；**6+1 视为单式**，红>6 或 蓝>1 才算复式 |
+ | `--compound-blue` | 不传（不复式） | 复式蓝球个数 1–16 |
+ | `--compound-count` | 1 | 复式张数（多张之间不能完全相同） |
+diff --git a/baseline/build_baseline.py b/baseline/build_baseline.py
+index d1e10e9..ae5d0f2 100644
+--- a/baseline/build_baseline.py
++++ b/baseline/build_baseline.py
+@@ -5,7 +5,8 @@
+ v3 = 冷热区间 2-4/1-3/0-2、和值 60–130、连号 2 组/最长 2、奇偶 2–4；
+ v4 = 方案 C（和值 40–150、连号 3 组/最长 3、冷热 1-6/0-4/0-3、奇偶 1–5）。
+ v5 = D1（AC 5–10、重号 0–3、三区每区 0–5），数据快照到 2026144。
+-v6 = 与 v5 同参数（D1），只是数据快照更新到 2026146（2104 期）。
++v6 = 与 v5 同参数（D1），数据快照更新到 2026146（2104 期）。
++v7 = 与 v6 同参数（D1），默认改为 generate_count=2、exclude_history_full=True（数据仍到 2026146）。
+ 与旧基线 schema 兼容（新增 hwc_allowed），供 check_baseline.py --baseline 使用。
+ 旧基线 v1/v2/v3 不覆盖。
+ 
+@@ -170,9 +171,9 @@ def build(module_path, out_path, seed, n_tickets):
+         "seed": seed,
+         "timezone": "Asia/Shanghai",
+         "built_at": datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%dT%H:%M:%S%z"),
+-        "note": "v6 默认值（D1，数据到 2026146/2104 期：和值 40–150、连号 3 组/最长 3、冷热 1-6/0-4/0-3、"
++        "note": "v7 默认值（D1，2 注/次、历史完整 6+1 排除开启，数据到 2026146/2104 期：和值 40–150、连号 3 组/最长 3、冷热 1-6/0-4/0-3、"
+                 "奇偶 1–5；高频阈值9 / AC 5–10 / 重号 0–3 / 三区 0–5 / 去重开启）下的新基线；"
+-                "v1~v5 保留不覆盖（v5 为 2102 期的历史快照）",
++                "v1~v6 保留不覆盖（v5/v6 为历史快照）",
+     }
+     out = {
+         "meta": meta,
+@@ -196,9 +197,9 @@ def build(module_path, out_path, seed, n_tickets):
+                                 "lo3": round(ar - 3 * se, 6), "hi3": round(ar + 3 * se, 6)},
+             "sum_mean": {"expected": valid_part["sum_mean"], "tolerance": tol},
+             "structural": structural,
+-            "equivalence_note": "v6 基线（D1，2104 期）：和值40–150、连号3组/最长3、冷热1-6/0-4/0-3、"
++            "equivalence_note": "v7 基线（D1 + 2 注 + 历史排除，2104 期）：和值40–150、连号3组/最长3、冷热1-6/0-4/0-3、"
+                                 "奇偶1–5、高频阈值9、AC 5–10、重号0–3、三区0–5、去重开启；"
+-                                "v1~v5 保留用于历史对照",
++                                "v1~v6 保留用于历史对照",
+         },
+     }
+     with open(out_path, "w", encoding="utf-8") as f:
+@@ -209,7 +210,7 @@ def build(module_path, out_path, seed, n_tickets):
+ def main():
+     ap = argparse.ArgumentParser()
+     ap.add_argument("--module", default=os.path.join(os.path.dirname(HERE), "ssq_last_last.py"))
+-    ap.add_argument("--out", default=os.path.join(HERE, "ssq_baseline_seed20241214_v6.json"))
++    ap.add_argument("--out", default=os.path.join(HERE, "ssq_baseline_seed20241214_v7.json"))
+     ap.add_argument("--seed", type=int, default=20241214)
+     ap.add_argument("--n", type=int, default=50000)
+     a = ap.parse_args()
+diff --git a/baseline/ssq_baseline_seed20241214_v7.json b/baseline/ssq_baseline_seed20241214_v7.json
+new file mode 100644
+index 0000000..26e4231
+--- /dev/null
++++ b/baseline/ssq_baseline_seed20241214_v7.json
+@@ -0,0 +1,840 @@
++{
++ "meta": {
++  "source_sha256": "ec6ac7386fede1a127c9022fdace10927c80acc1eaf8477934edf586abedb810",
++  "python": "3.13.5",
++  "platform": "Linux-6.18.5-x86_64-with-glibc2.41",
++  "rng": "random.Random (Mersenne Twister MT19937), CPython stdlib",
++  "seed": 20241214,
++  "timezone": "Asia/Shanghai",
++  "built_at": "2026-12-23T11:13:35+0800",
++  "note": "v7 默认值（D1，2 注/次、历史完整 6+1 排除开启，数据到 2026146/2104 期：和值 40–150、连号 3 组/最长 3、冷热 1-6/0-4/0-3、奇偶 1–5；高频阈值9 / AC 5–10 / 重号 0–3 / 三区 0–5 / 去重开启）下的新基线；v1~v6 保留不覆盖（v5/v6 为历史快照）"
++ },
++ "part1_snapshot": {
++  "seed": 20241214,
++  "requested": 50000,
++  "generated": 50000,
++  "attempts": 57900,
++  "acceptance_rate": 0.86355786,
++  "unique_red": 50000,
++  "unique_full": 50000,
++  "duplicate_red": 0,
++  "dedupe": true,
++  "red_counts": {
++   "1": 8829,
++   "2": 9879,
++   "3": 8784,
++   "4": 10026,
++   "5": 8561,
++   "6": 8741,
++   "7": 9138,
++   "8": 8566,
++   "9": 9185,
++   "10": 9879,
++   "11": 9544,
++   "12": 8530,
++   "13": 9554,
++   "14": 9585,
++   "15": 8800,
++   "16": 8621,
++   "17": 9124,
++   "18": 8509,
++   "19": 8480,
++   "20": 9201,
++   "21": 8900,
++   "22": 9541,
++   "23": 8603,
++   "24": 8487,
++   "25": 8945,
++   "26": 9655,
++   "27": 9712,
++   "28": 8513,
++   "29": 9014,
++   "30": 9942,
++   "31": 8784,
++   "32": 9757,
++   "33": 8611
++  },
++  "blue_counts": {
++   "1": 3101,
++   "2": 3174,
++   "3": 3057,
++   "4": 3096,
++   "5": 3125,
++   "6": 3087,
++   "7": 3151,
++   "8": 3123,
++   "9": 3190,
++   "10": 3135,
++   "11": 3103,
++   "12": 3066,
++   "13": 3096,
++   "14": 3148,
++   "15": 3226,
++   "16": 3122
++  },
++  "hwc_dist": {
++   "1-3-2": 292,
++   "1-4-1": 1444,
++   "2-2-2": 579,
++   "2-3-1": 4595,
++   "2-4-0": 6041,
++   "3-1-2": 488,
++   "3-2-1": 5884,
++   "3-3-0": 11638,
++   "4-0-2": 123,
++   "4-1-1": 3186,
++   "4-2-0": 10341,
++   "5-0-1": 596,
++   "5-1-0": 4239,
++   "6-0-0": 554
++  },
++  "ac_dist": {
++   "5": 2915,
++   "6": 8321,
++   "7": 10462,
++   "8": 16330,
++   "9": 7788,
++   "10": 4184
++  },
++  "zone_dist": {
++   "0-1-5": 36,
++   "0-2-4": 571,
++   "0-3-3": 1141,
++   "0-4-2": 765,
++   "0-5-1": 198,
++   "1-0-5": 153,
++   "1-1-4": 1854,
++   "1-2-3": 4748,
++   "1-3-2": 4623,
++   "1-4-1": 1743,
++   "1-5-0": 187,
++   "2-0-4": 804,
++   "2-1-3": 4784,
++   "2-2-2": 7614,
++   "2-3-1": 4499,
++   "2-4-0": 723,
++   "3-0-3": 1281,
++   "3-1-2": 4755,
++   "3-2-1": 4484,
++   "3-3-0": 1134,
++   "4-0-2": 893,
++   "4-1-1": 1847,
++   "4-2-0": 761,
++   "5-0-1": 229,
++   "5-1-0": 173
++  },
++  "repeat_dist": {
++   "0": 12636,
++   "1": 21971,
++   "2": 12644,
++   "3": 2749
++  },
++  "consec_dist": {
++   "0-1": 16183,
++   "1-2": 23595,
++   "1-3": 3768,
++   "2-2": 5648,
++   "2-3": 677,
++   "3-2": 129
++  },
++  "odd_dist": {
++   "1": 3598,
++   "2": 11659,
++   "3": 17538,
++   "4": 12987,
++   "5": 4218
++  },
++  "highfreq_hit_dist": {
++   "1": 10698,
++   "2": 19143,
++   "3": 14286,
++   "4": 4979,
++   "5": 847,
++   "6": 47
++  },
++  "gate_first_fail": {
++   "RED_ODD_EVEN": 1111,
++   "RED_ZONE": 74,
++   "RED_REPEAT": 272,
++   "RED_CONSEC": 576,
++   "RED_SUM": 562,
++   "RED_AC": 1828,
++   "RED_SINGLE_MISS": 0,
++   "RED_HWC": 0,
++   "RED_HIGH_FREQ": 2103
++  },
++  "gate_fail_single": {
++   "RED_ODD_EVEN": 1111,
++   "RED_ZONE": 74,
++   "RED_REPEAT": 288,
++   "RED_CONSEC": 597,
++   "RED_SUM": 659,
++   "RED_AC": 2509,
++   "RED_SINGLE_MISS": 0,
++   "RED_HWC": 0,
++   "RED_HIGH_FREQ": 2361
++  },
++  "sum_mean": 101.90568
++ },
++ "part2_pool_space": {
++  "n": 1065526,
++  "red_counts": {
++   "1": 186218,
++   "2": 199374,
++   "3": 186218,
++   "4": 199374,
++   "5": 186218,
++   "6": 186218,
++   "7": 199374,
++   "8": 186218,
++   "9": 199374,
++   "10": 199374,
++   "11": 199374,
++   "12": 186218,
++   "13": 199374,
++   "14": 199374,
++   "15": 199374,
++   "16": 186218,
++   "17": 199374,
++   "18": 186218,
++   "19": 186218,
++   "20": 186218,
++   "21": 199374,
++   "22": 199374,
++   "23": 186218,
++   "24": 186218,
++   "25": 199374,
++   "26": 198373,
++   "27": 199374,
++   "28": 186218,
++   "29": 198373,
++   "30": 199374,
++   "31": 199374,
++   "32": 199374,
++   "33": 186218
++  },
++  "sum_mean": 102.251905,
++  "sum_sd": 21.435682,
++  "sum_p05": 67,
++  "sum_p50": 102,
++  "sum_p95": 138,
++  "sum_min": 21,
++  "sum_max": 183,
++  "ac_dist": {
++   "0": 88,
++   "1": 410,
++   "2": 3006,
++   "3": 9326,
++   "4": 31641,
++   "5": 66221,
++   "6": 178075,
++   "7": 215928,
++   "8": 326611,
++   "9": 152272,
++   "10": 81948
++  },
++  "zone_dist": {
++   "0-0-6": 461,
++   "0-1-5": 5027,
++   "0-2-4": 17770,
++   "0-3-3": 26485,
++   "0-4-2": 17615,
++   "0-5-1": 4951,
++   "0-6-0": 456,
++   "1-0-5": 5027,
++   "1-1-4": 38995,
++   "1-2-3": 96485,
++   "1-3-2": 95915,
++   "1-4-1": 38335,
++   "1-5-0": 4921,
++   "2-0-4": 17770,
++   "2-1-3": 96485,
++   "2-2-2": 159275,
++   "2-3-1": 95125,
++   "2-4-0": 17350,
++   "3-0-3": 26485,
++   "3-1-2": 95915,
++   "3-2-1": 95125,
++   "3-3-0": 25925,
++   "4-0-2": 17615,
++   "4-1-1": 38335,
++   "4-2-0": 17350,
++   "5-0-1": 4951,
++   "5-1-0": 4921,
++   "6-0-0": 456
++  },
++  "repeat_dist": {
++   "0": 265980,
++   "1": 472368,
++   "2": 263250,
++   "3": 58500,
++   "4": 5265,
++   "5": 162,
++   "6": 1
++  },
++  "consec_dist": {
++   "0-1": 359372,
++   "1-2": 473372,
++   "1-3": 79468,
++   "1-4": 9585,
++   "1-5": 746,
++   "1-6": 28,
++   "2-2": 119407,
++   "2-3": 19592,
++   "2-4": 744,
++   "3-2": 3212
++  },
++  "odd_dist": {
++   "0": 7532,
++   "1": 69874,
++   "2": 234794,
++   "3": 365540,
++   "4": 277900,
++   "5": 97577,
++   "6": 12309
++  },
++  "hwc_dist": {
++   "1-3-2": 6188,
++   "1-4-1": 34034,
++   "2-2-2": 12376,
++   "2-3-1": 99008,
++   "2-4-0": 136136,
++   "3-1-2": 9520,
++   "3-2-1": 123760,
++   "3-3-0": 247520,
++   "4-0-2": 2380,
++   "4-1-1": 66640,
++   "4-2-0": 216580,
++   "5-0-1": 12376,
++   "5-1-0": 86632,
++   "6-0-0": 12376
++  },
++  "highfreq_hit_dist": {
++   "0": 42252,
++   "1": 222309,
++   "2": 386859,
++   "3": 292600,
++   "4": 103950,
++   "5": 16632,
++   "6": 924
++  },
++  "gate_pass_single": {
++   "RED_ODD_EVEN": 1045685,
++   "RED_ZONE": 1064153,
++   "RED_REPEAT": 1060098,
++   "RED_CONSEC": 1054423,
++   "RED_SUM": 1053244,
++   "RED_AC": 1021055,
++   "RED_SINGLE_MISS": 1065526,
++   "RED_HWC": 1065526,
++   "RED_HIGH_FREQ": 1023274
++  }
++ },
++ "part2_valid_space": {
++  "n": 947631,
++  "red_counts": {
++   "1": 167277,
++   "2": 186817,
++   "3": 165995,
++   "4": 188730,
++   "5": 165219,
++   "6": 165230,
++   "7": 173942,
++   "8": 164375,
++   "9": 172970,
++   "10": 186141,
++   "11": 181515,
++   "12": 162688,
++   "13": 180872,
++   "14": 184659,
++   "15": 167876,
++   "16": 161799,
++   "17": 170637,
++   "18": 161641,
++   "19": 161052,
++   "20": 171615,
++   "21": 170356,
++   "22": 184019,
++   "23": 161246,
++   "24": 161643,
++   "25": 167774,
++   "26": 183608,
++   "27": 183406,
++   "28": 161946,
++   "29": 170150,
++   "30": 184901,
++   "31": 168380,
++   "32": 185199,
++   "33": 162108
++  },
++  "sum_mean": 101.835811,
++  "sum_sd": 20.533884,
++  "sum_p05": 67,
++  "sum_p50": 102,
++  "sum_p95": 136,
++  "sum_min": 40,
++  "sum_max": 150,
++  "ac_dist": {
++   "5": 54755,
++   "6": 160784,
++   "7": 197675,
++   "8": 310762,
++   "9": 144793,
++   "10": 78862
++  },
++  "zone_dist": {
++   "0-1-5": 553,
++   "0-2-4": 10945,
++   "0-3-3": 21970,
++   "0-4-2": 14789,
++   "0-5-1": 3518,
++   "1-0-5": 3267,
++   "1-1-4": 35335,
++   "1-2-3": 88032,
++   "1-3-2": 86373,
++   "1-4-1": 33677,
++   "1-5-0": 3452,
++   "2-0-4": 16409,
++   "2-1-3": 89128,
++   "2-2-2": 144367,
++   "2-3-1": 85844,
++   "2-4-0": 14537,
++   "3-0-3": 23977,
++   "3-1-2": 88765,
++   "3-2-1": 87102,
++   "3-3-0": 21823,
++   "4-0-2": 16376,
++   "4-1-1": 35398,
++   "4-2-0": 14562,
++   "5-0-1": 4305,
++   "5-1-0": 3127
++  },
++  "repeat_dist": {
++   "0": 237808,
++   "1": 419693,
++   "2": 236849,
++   "3": 53281
++  },
++  "consec_dist": {
++   "0-1": 308175,
++   "1-2": 445631,
++   "1-3": 71306,
++   "2-2": 106648,
++   "2-3": 13584,
++   "3-2": 2287
++  },
++  "odd_dist": {
++   "1": 68319,
++   "2": 222281,
++   "3": 330998,
++   "4": 245265,
++   "5": 80768
++  },
++  "hwc_dist": {
++   "1-3-2": 5686,
++   "1-4-1": 27273,
++   "2-2-2": 11211,
++   "2-3-1": 86745,
++   "2-4-0": 113574,
++   "3-1-2": 8659,
++   "3-2-1": 112138,
++   "3-3-0": 221312,
++   "4-0-2": 2199,
++   "4-1-1": 60816,
++   "4-2-0": 197264,
++   "5-0-1": 11276,
++   "5-1-0": 78516,
++   "6-0-0": 10962
++  },
++  "highfreq_hit_dist": {
++   "1": 204887,
++   "2": 359917,
++   "3": 271351,
++   "4": 95502,
++   "5": 15144,
++   "6": 830
++  },
++  "gate_pass_single": {
++   "RED_ODD_EVEN": 1087184,
++   "RED_ZONE": 1106182,
++   "RED_REPEAT": 1102140,
++   "RED_CONSEC": 1096200,
++   "RED_SUM": 1095151,
++   "RED_AC": 1061568,
++   "RED_SINGLE_MISS": 1107568,
++   "RED_HWC": 1065526,
++   "RED_HIGH_FREQ": 1053304
++  }
++ },
++ "thresholds": {
++  "n_tickets": 50000,
++  "seed": 20241214,
++  "red_per_number": {
++   "1": {
++    "p": 0.176521,
++    "e": 8826.06,
++    "sigma": 85.25,
++    "lo3": 8570.3,
++    "hi3": 9081.8,
++    "lo4": 8485.1,
++    "hi4": 9167.1
++   },
++   "2": {
++    "p": 0.197141,
++    "e": 9857.05,
++    "sigma": 88.96,
++    "lo3": 9590.2,
++    "hi3": 10123.9,
++    "lo4": 9501.2,
++    "hi4": 10212.9
++   },
++   "3": {
++    "p": 0.175168,
++    "e": 8758.42,
++    "sigma": 85.0,
++    "lo3": 8503.4,
++    "hi3": 9013.4,
++    "lo4": 8418.4,
++    "hi4": 9098.4
++   },
++   "4": {
++    "p": 0.19916,
++    "e": 9957.99,
++    "sigma": 89.3,
++    "lo3": 9690.1,
++    "hi3": 10225.9,
++    "lo4": 9600.8,
++    "hi4": 10315.2
++   },
++   "5": {
++    "p": 0.17435,
++    "e": 8717.48,
++    "sigma": 84.84,
++    "lo3": 8463.0,
++    "hi3": 8972.0,
++    "lo4": 8378.1,
++    "hi4": 9056.8
++   },
++   "6": {
++    "p": 0.174361,
++    "e": 8718.06,
++    "sigma": 84.84,
++    "lo3": 8463.5,
++    "hi3": 8972.6,
++    "lo4": 8378.7,
++    "hi4": 9057.4
++   },
++   "7": {
++    "p": 0.183555,
++    "e": 9177.73,
++    "sigma": 86.56,
++    "lo3": 8918.0,
++    "hi3": 9437.4,
++    "lo4": 8831.5,
++    "hi4": 9524.0
++   },
++   "8": {
++    "p": 0.173459,
++    "e": 8672.94,
++    "sigma": 84.67,
++    "lo3": 8418.9,
++    "hi3": 8926.9,
++    "lo4": 8334.3,
++    "hi4": 9011.6
++   },
++   "9": {
++    "p": 0.182529,
++    "e": 9126.44,
++    "sigma": 86.37,
++    "lo3": 8867.3,
++    "hi3": 9385.6,
++    "lo4": 8780.9,
++    "hi4": 9471.9
++   },
++   "10": {
++    "p": 0.196428,
++    "e": 9821.39,
++    "sigma": 88.84,
++    "lo3": 9554.9,
++    "hi3": 10087.9,
++    "lo4": 9466.0,
++    "hi4": 10176.7
++   },
++   "11": {
++    "p": 0.191546,
++    "e": 9577.3,
++    "sigma": 87.99,
++    "lo3": 9313.3,
++    "hi3": 9841.3,
++    "lo4": 9225.3,
++    "hi4": 9929.3
++   },
++   "12": {
++    "p": 0.171679,
++    "e": 8583.93,
++    "sigma": 84.32,
++    "lo3": 8331.0,
++    "hi3": 8836.9,
++    "lo4": 8246.6,
++    "hi4": 8921.2
++   },
++   "13": {
++    "p": 0.190868,
++    "e": 9543.38,
++    "sigma": 87.87,
++    "lo3": 9279.8,
++    "hi3": 9807.0,
++    "lo4": 9191.9,
++    "hi4": 9894.9
++   },
++   "14": {
++    "p": 0.194864,
++    "e": 9743.19,
++    "sigma": 88.57,
++    "lo3": 9477.5,
++    "hi3": 10008.9,
++    "lo4": 9388.9,
++    "hi4": 10097.5
++   },
++   "15": {
++    "p": 0.177153,
++    "e": 8857.67,
++    "sigma": 85.37,
++    "lo3": 8601.5,
++    "hi3": 9113.8,
++    "lo4": 8516.2,
++    "hi4": 9199.2
++   },
++   "16": {
++    "p": 0.170741,
++    "e": 8537.03,
++    "sigma": 84.14,
++    "lo3": 8284.6,
++    "hi3": 8789.4,
++    "lo4": 8200.5,
++    "hi4": 8873.6
++   },
++   "17": {
++    "p": 0.180067,
++    "e": 9003.35,
++    "sigma": 85.92,
++    "lo3": 8745.6,
++    "hi3": 9261.1,
++    "lo4": 8659.7,
++    "hi4": 9347.0
++   },
++   "18": {
++    "p": 0.170574,
++    "e": 8528.69,
++    "sigma": 84.11,
++    "lo3": 8276.4,
++    "hi3": 8781.0,
++    "lo4": 8192.3,
++    "hi4": 8865.1
++   },
++   "19": {
++    "p": 0.169952,
++    "e": 8497.61,
++    "sigma": 83.98,
++    "lo3": 8245.7,
++    "hi3": 8749.6,
++    "lo4": 8161.7,
++    "hi4": 8833.6
++   },
++   "20": {
++    "p": 0.181099,
++    "e": 9054.95,
++    "sigma": 86.11,
++    "lo3": 8796.6,
++    "hi3": 9313.3,
++    "lo4": 8710.5,
++    "hi4": 9399.4
++   },
++   "21": {
++    "p": 0.17977,
++    "e": 8988.52,
++    "sigma": 85.86,
++    "lo3": 8730.9,
++    "hi3": 9246.1,
++    "lo4": 8645.1,
++    "hi4": 9332.0
++   },
++   "22": {
++    "p": 0.194188,
++    "e": 9709.42,
++    "sigma": 88.45,
++    "lo3": 9444.1,
++    "hi3": 9974.8,
++    "lo4": 9355.6,
++    "hi4": 10063.2
++   },
++   "23": {
++    "p": 0.170157,
++    "e": 8507.85,
++    "sigma": 84.02,
++    "lo3": 8255.8,
++    "hi3": 8759.9,
++    "lo4": 8171.7,
++    "hi4": 8843.9
++   },
++   "24": {
++    "p": 0.170576,
++    "e": 8528.79,
++    "sigma": 84.11,
++    "lo3": 8276.5,
++    "hi3": 8781.1,
++    "lo4": 8192.4,
++    "hi4": 8865.2
++   },
++   "25": {
++    "p": 0.177046,
++    "e": 8852.29,
++    "sigma": 85.35,
++    "lo3": 8596.2,
++    "hi3": 9108.3,
++    "lo4": 8510.9,
++    "hi4": 9193.7
++   },
++   "26": {
++    "p": 0.193755,
++    "e": 9687.74,
++    "sigma": 88.38,
++    "lo3": 9422.6,
++    "hi3": 9952.9,
++    "lo4": 9334.2,
++    "hi4": 10041.2
++   },
++   "27": {
++    "p": 0.193542,
++    "e": 9677.08,
++    "sigma": 88.34,
++    "lo3": 9412.1,
++    "hi3": 9942.1,
++    "lo4": 9323.7,
++    "hi4": 10030.4
++   },
++   "28": {
++    "p": 0.170896,
++    "e": 8544.78,
++    "sigma": 84.17,
++    "lo3": 8292.3,
++    "hi3": 8797.3,
++    "lo4": 8208.1,
++    "hi4": 8881.5
++   },
++   "29": {
++    "p": 0.179553,
++    "e": 8977.65,
++    "sigma": 85.82,
++    "lo3": 8720.2,
++    "hi3": 9235.1,
++    "lo4": 8634.4,
++    "hi4": 9320.9
++   },
++   "30": {
++    "p": 0.195119,
++    "e": 9755.96,
++    "sigma": 88.61,
++    "lo3": 9490.1,
++    "hi3": 10021.8,
++    "lo4": 9401.5,
++    "hi4": 10110.4
++   },
++   "31": {
++    "p": 0.177685,
++    "e": 8884.26,
++    "sigma": 85.47,
++    "lo3": 8627.8,
++    "hi3": 9140.7,
++    "lo4": 8542.4,
++    "hi4": 9226.2
++   },
++   "32": {
++    "p": 0.195434,
++    "e": 9771.68,
++    "sigma": 88.67,
++    "lo3": 9505.7,
++    "hi3": 10037.7,
++    "lo4": 9417.0,
++    "hi4": 10126.4
++   },
++   "33": {
++    "p": 0.171067,
++    "e": 8553.33,
++    "sigma": 84.2,
++    "lo3": 8300.7,
++    "hi3": 8805.9,
++    "lo4": 8216.5,
++    "hi4": 8890.1
++   }
++  },
++  "blue_per_number": {
++   "p": 0.0625,
++   "e": 3125.0,
++   "sigma": 54.13,
++   "lo3": 2962.6,
++   "hi3": 3287.4,
++   "lo4": 2908.5,
++   "hi4": 3341.5
++  },
++  "chi_square": {
++   "red": {
++    "df": 32,
++    "crit_alpha_0.001": 62.487,
++    "crit_alpha_0.0001": 70.571
++   },
++   "blue": {
++    "df": 15,
++    "crit_alpha_0.001": 37.697,
++    "crit_alpha_0.0001": 44.263
++   },
++   "categorical": {
++    "alpha": 0.0001,
++    "rule": "期望<10 的类别先并入 other 再算卡方，df=类别数-1"
++   }
++  },
++  "per_number_rule": {
++   "warn_sigma": 3,
++   "fail_sigma": 4,
++   "note": "33 个号同时检验，4σ 的族错误率≈0.002"
++  },
++  "acceptance_rate": {
++   "observed": 0.86355786,
++   "lo3": 0.859278,
++   "hi3": 0.867837
++  },
++  "sum_mean": {
++   "expected": 101.835811,
++   "tolerance": 0.367
++  },
++  "structural": {
++   "hwc_allowed": [
++    "1-2-3",
++    "1-3-2",
++    "1-4-1",
++    "2-1-3",
++    "2-2-2",
++    "2-3-1",
++    "2-4-0",
++    "3-0-3",
++    "3-1-2",
++    "3-2-1",
++    "3-3-0",
++    "4-0-2",
++    "4-1-1",
++    "4-2-0",
++    "5-0-1",
++    "5-1-0",
++    "6-0-0"
++   ],
++   "hwc_must_equal": null,
++   "duplicates_expected_when_dedupe_off": {
++    "expected_unique_red": 48703.8,
++    "sd": 214.9,
++    "tol4": 859.8
++   },
++   "max_tickets_when_dedupe_on": 947631
++  },
++  "equivalence_note": "v7 基线（D1 + 2 注 + 历史排除，2104 期）：和值40–150、连号3组/最长3、冷热1-6/0-4/0-3、奇偶1–5、高频阈值9、AC 5–10、重号0–3、三区0–5、去重开启；v1~v6 保留用于历史对照"
++ }
++}
+\ No newline at end of file
+diff --git a/ssq/config.py b/ssq/config.py
+index 78f955f..a722285 100644
+--- a/ssq/config.py
++++ b/ssq/config.py
+@@ -102,15 +102,15 @@ class Config:
+     blue_miss_min: int = 0
+     blue_miss_max: Optional[int] = None
+     # ---- 生成 ----
+-    generate_count: int = 3
++    generate_count: int = 2
+     max_try_times: int = 10000
+     seed: Optional[int] = None
+     dedupe: bool = True
+     # ---- 注间分散度（默认关闭，保持旧行为）----
+     ticket_overlap_max: Optional[int] = None   # 任意两注红球最多重合个数；None=不限制
+     unique_blue: bool = False                  # True=各注蓝球互不相同
+-    # ---- 历史完整组合排除（默认关闭；只排 6+1，不排红同蓝不同）----
+-    exclude_history_full: bool = False
++    # ---- 历史完整组合排除（默认开启；只排 6+1，不排红同蓝不同）----
++    exclude_history_full: bool = True
+     # ---- 复式（默认不生成；红>6 或 蓝>1 才算复式）----
+     compound_red: int = 0          # 0=不复式；6–20，=6 且 blue=1 视为单式
+     compound_blue: int = 0         # 0=不复式；1–16
+diff --git a/ssq_last_last.py b/ssq_last_last.py
+index f99c58e..e0e63bb 100644
+--- a/ssq_last_last.py
++++ b/ssq_last_last.py
+@@ -161,7 +161,7 @@ blue_miss_max: int = window_period  # 蓝球允许最大遗漏（= 遗漏窗口
+                                 #     启动自检报 DEAD_FILTER。想真正生效就填具体值（如 25）。
+ 
+ # -------- 生成控制 --------
+-generate_count: int = 3         # 生成多少注
++generate_count: int = 2         # 生成多少注
+ max_try_times: int = 10000     # 最大尝试次数，防死循环（是“尝试预算”，与成功注数分开计量）
+ enable_dedupe: bool = True     # True=对红球组合去重（同一注不重复出现）；False=保留重复（旧行为）
+                                # 代价：需要更多尝试次数才能凑满目标注数；上限=合法空间大小
+@@ -173,7 +173,7 @@ ticket_overlap_max = None      # 任意两注红球最多重合几个；1=最多
+ unique_blue: bool = False      # True=各注蓝球互不相同；可选蓝球少于注数时自动关闭
+ 
+ # -------- 历史完整组合排除（默认关闭；只排 6+1，不排红同蓝不同） --------
+-exclude_history_full: bool = False  # True=不生成与历史中奖号码「完全 6+1 相同」的注
++exclude_history_full: bool = True   # True=不生成与历史中奖号码「完全 6+1 相同」的注
+                                     # 注意：这是产品约束（避免与历史号码雷同），
+                                     #      只排除完整 6+1；红球相同、蓝球不同照常允许；
+                                     #      不改变单注中奖概率，不宣称提高中奖率
+diff --git a/tests/test_compound.py b/tests/test_compound.py
+index 560c1c9..0005c73 100644
+--- a/tests/test_compound.py
++++ b/tests/test_compound.py
+@@ -194,7 +194,7 @@ class TestCliParams(unittest.TestCase):
+ 
+ class TestDefaultsUnchanged(unittest.TestCase):
+     def test_config_and_app_defaults(self):
+-        self.assertFalse(app.exclude_history_full)
++        self.assertTrue(app.exclude_history_full)   # 默认开启（2026-12 起）
+         cfg = app.config_from_globals()
+         self.assertEqual(cfg.compound_red, 0)
+         self.assertEqual(cfg.compound_blue, 0)
+diff --git a/tests/test_config_consistency.py b/tests/test_config_consistency.py
+index 3a472ef..3c4a8e7 100644
+--- a/tests/test_config_consistency.py
++++ b/tests/test_config_consistency.py
+@@ -37,8 +37,9 @@ class TestParamConsistency(unittest.TestCase):
+         self.assertEqual((cfg.min_repeat, cfg.max_repeat), (0, 3))
+         self.assertEqual((cfg.ac_min, cfg.ac_max), (5, 10))
+         self.assertEqual(cfg.min_need_high_freq_num, 1)
+-        # 历史完整组合排除：默认关闭
+-        self.assertFalse(cfg.exclude_history_full)
++        # 历史完整组合排除：默认开启（2026-12 起）
++        self.assertTrue(cfg.exclude_history_full)
++        self.assertEqual(cfg.generate_count, 2)
+         # 复式：默认不生成
+         self.assertEqual((cfg.compound_red, cfg.compound_blue), (0, 0))
+         self.assertEqual(cfg.compound_count, 1)
+diff --git a/tests/test_history_exclude.py b/tests/test_history_exclude.py
+index 183ccf3..6d68346 100644
+--- a/tests/test_history_exclude.py
++++ b/tests/test_history_exclude.py
+@@ -13,31 +13,37 @@ DRAWS = app.history_draws[-600:]
+ 
+ 
+ class TestConfig(unittest.TestCase):
+-    def test_default_off(self):
+-        self.assertFalse(Config().exclude_history_full)
+-        self.assertFalse(app.config_from_globals().exclude_history_full)
++    def test_default_on(self):
++        self.assertTrue(Config().exclude_history_full)
++        self.assertTrue(app.config_from_globals().exclude_history_full)
++        self.assertEqual(Config().generate_count, 2)
+ 
+     def test_context_history_only_when_enabled(self):
+         cfg = app.config_from_globals()
+-        self.assertEqual(len(build_context(DRAWS, cfg).history_full), 0)
+-        on = replace(cfg, exclude_history_full=True)
+-        hist = build_context(DRAWS, on).history_full
+-        self.assertEqual(len(hist), len(DRAWS))
++        self.assertEqual(len(build_context(DRAWS, cfg).history_full), len(DRAWS))
++        off = replace(cfg, exclude_history_full=False)
++        self.assertEqual(len(build_context(DRAWS, off).history_full), 0)
++        hist = build_context(DRAWS, cfg).history_full
+         last = tuple(int(x) for x in DRAWS[-1][0])
+         self.assertIn((last, int(DRAWS[-1][1])), hist)
+ 
+ 
+ class TestGeneration(unittest.TestCase):
+-    def test_default_unchanged(self):
++    def test_default_enabled_same_as_explicit_true(self):
+         cfg = replace(app.config_from_globals(), seed=3)
+-        a = generate(cfg, build_context(DRAWS, cfg), k=3)
+-        b = generate(replace(cfg, exclude_history_full=False),
+-                     build_context(DRAWS, cfg), k=3)
++        a = generate(cfg, build_context(DRAWS, cfg), k=2)
++        b = generate(replace(cfg, exclude_history_full=True),
++                     build_context(DRAWS, cfg), k=2)
+         self.assertEqual(a.tickets, b.tickets)
+         self.assertEqual(a.blues, b.blues)
+-        self.assertEqual(a.history_excluded, 0)
+         self.assertFalse(a.history_relaxed)
+ 
++    def test_disabled_produces_no_rejection(self):
++        cfg = replace(app.config_from_globals(), seed=3, exclude_history_full=False)
++        res = generate(cfg, build_context(DRAWS, cfg), k=2)
++        self.assertEqual(res.history_excluded, 0)
++        self.assertFalse(res.history_relaxed)
++
+     def test_generated_not_in_history(self):
+         cfg = replace(app.config_from_globals(), exclude_history_full=True)
+         ctx = build_context(DRAWS, cfg)
+diff --git "a/\350\277\220\350\241\214\350\257\264\346\230\216.txt" "b/\350\277\220\350\241\214\350\257\264\346\230\216.txt"
+index cd293fb..75b36aa 100644
+--- "a/\350\277\220\350\241\214\350\257\264\346\230\216.txt"
++++ "b/\350\277\220\350\241\214\350\257\264\346\230\216.txt"
+@@ -58,7 +58,9 @@
+ 六、验收与测试
+   python3 -m unittest discover -s tests -v
+   python3 baseline/check_baseline.py --regen-legacy ./ssq_last_last.py \
+-      --baseline baseline/ssq_baseline_seed20241214_v6.json      # 当前默认 D1（2104 期），应 PASS
++      --baseline baseline/ssq_baseline_seed20241214_v7.json      # 当前默认（D1+2 注+排历史），应 PASS
++  python3 baseline/check_baseline.py --regen-legacy ./ssq_last_last.py \
++      --baseline baseline/ssq_baseline_seed20241214_v6.json      # 历史快照（3 注/不排历史），实测仍 PASS
+   python3 baseline/check_baseline.py --regen-legacy ./ssq_last_last.py \
+       --baseline baseline/ssq_baseline_seed20241214_v5.json      # 历史快照（2102 期），预期 FAIL：数据漂移
+   python3 baseline/check_baseline.py --regen-legacy ./ssq_last_last.py \
+@@ -90,7 +92,7 @@
+   结论：两档都没有可用信号（95%CI 跨 0.5、LogLoss 不及常数基准），未接入默认生成器。
+ 
+ 十、单式 + 复式 CLI（ssq_cli.py）
+-  python3 ssq_cli.py                               # 默认 3 注单式，行为与主程序一致
++  python3 ssq_cli.py                               # 默认 2 注单式，行为与主程序一致
+   python3 ssq_cli.py --single-count 5
+   python3 ssq_cli.py --compound-red 7 --compound-blue 1        # 7+1：7 注 / 14 元
+   python3 ssq_cli.py --compound-red 8 --compound-blue 2 --compound-count 2
+@@ -99,5 +101,5 @@
+   python3 ssq_cli.py --interactive                              # 交互输入（有默认值与校验）
+   规则：展开注数=C(红,6)*蓝，成本 2 元/注；>100 注直接报错；strict 只允许 ≤50 注；
+         6+1 视为单式；best=通过率最高，strict=底层每注都必须过 D1；
+-        exclude_history_full=True 时底层任一注命中历史则整张拒绝，不降级；
++        exclude_history_full（默认 True）时底层任一注命中历史则整张拒绝，不降级；
+         复式不改变任何一注的中奖概率，请理性小额娱乐。
+-- 
+2.47.3
+
