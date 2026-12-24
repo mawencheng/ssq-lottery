@@ -92,6 +92,8 @@
   结论：两档都没有可用信号（95%CI 跨 0.5、LogLoss 不及常数基准），未接入默认生成器。
 
 十、单式 + 复式 CLI（ssq_cli.py）
+  python3 ssq_last_last.py --auto-update           # 生成前自动增量更新（失败回退旧数据）
+  python3 ssq_cli.py --auto-update                 # 同上；更新成功后会重新加载 draws.csv
   python3 ssq_cli.py                               # 默认 2 注单式，行为与主程序一致
   python3 ssq_cli.py --single-count 5
   python3 ssq_cli.py --compound-red 7 --compound-blue 1        # 7+1：7 注 / 14 元
@@ -103,3 +105,5 @@
         6+1 视为单式；best=通过率最高，strict=底层每注都必须过 D1；
         exclude_history_full（默认 True）时底层任一注命中历史则整张拒绝，不降级；
         复式不改变任何一注的中奖概率，请理性小额娱乐。
+  --auto-update：默认关闭。开启后先增量更新 draws/prizes 再读历史；无新数据提示“已是最新”；
+        网络/接口/校验失败只 warning，保留旧 CSV 继续生成，退出码 0，不写半截数据。

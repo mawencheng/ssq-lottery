@@ -55,6 +55,10 @@ python3 param_sweep.py
 # 大众度模块独立验收（约束/显著性/可复现）
 python3 verify_mass_acceptance.py
 
+# 生成前先自动增量更新到最新已开奖期（失败回退旧数据，仍可继续生成）
+python3 ssq_last_last.py --auto-update
+python3 ssq_cli.py --auto-update
+
 # 单式 + 复式（默认 2 注单式；复式需显式传参）
 python3 ssq_cli.py
 python3 ssq_cli.py --compound-red 7 --compound-blue 1
@@ -640,6 +644,10 @@ python3 ssq_cli.py --interactive                          # 交互输入（带�
 
 | 参数 | 默认 | 含义 |
 |---|---|---|
+| `--auto-update` | 关闭 | 生成前增量更新 `draws.csv`/`prizes.csv`（复用 `fetch_draws.py --update` 同一套接口解析） |
+
+| 参数 | 默认 | 含义 |
+|---|---|---|
 | `--single-count` | 2 | 单式注数（与参数区 `generate_count` 一致） |
 | `--compound-red` | 不传（不复式） | 复式红球个数 6–20；**6+1 视为单式**，红>6 或 蓝>1 才算复式 |
 | `--compound-blue` | 不传（不复式） | 复式蓝球个数 1–16 |
@@ -665,6 +673,11 @@ python3 ssq_cli.py --interactive                          # 交互输入（带�
 
 **历史完整 6+1 排除**（`exclude_history_full=True` 时）：复式拆开后的任一底层单注命中历史，
 整张候选直接拒绝；预算内找不到就报错，**不会降级返回命中历史的复式**。
+
+**`--auto-update` 语义**：在读取/构建历史之前执行更新；成功后**重新加载** `draws.csv`，
+生成用的“上期”就是新末期（不会沿用 import 时的旧数据）；无新数据打印“已是最新”继续。
+网络/接口/校验/权限失败时打印 warning，**保留旧 `draws.csv`/`prizes.csv` 继续生成，退出码 0**，
+不会写入半截数据。默认关闭，原有命令行为不变。
 
 输出：单式表与原主程序一致；每张复式给出红/蓝号码、展开注数、成本、D1 通过率、历史重复数（应为 0）、
 与单式最大重合；`--expand-compound` 才逐注展开。

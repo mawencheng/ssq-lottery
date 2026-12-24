@@ -456,6 +456,25 @@ def run_update(a):
     return 0
 
 
+def update_incremental(out=None, prizes_out=None, sync_docs=True):
+    """供其它模块调用：从最后一期之后增量补齐，返回新增期数（0=已是最新）。
+
+    复用 run_update 的全部逻辑（抓取/校验/追加/文档同步），失败抛 UpdateError，
+    不会写入半截数据。
+    """
+    import argparse as _ap
+    a = _ap.Namespace(
+        out=out or os.path.join(HERE, "draws.csv"),
+        prizes_out=prizes_out or os.path.join(HERE, "prizes.csv"),
+        page_size=30, timeout=15.0, retries=4, sleep=0.5, dry_run=False,
+        readme=os.path.join(HERE, "README.md") if sync_docs else None,
+        guide=os.path.join(HERE, "运行说明.txt") if sync_docs else None,
+    )
+    before = len(read_existing(a.out))
+    run_update(a)
+    return len(read_existing(a.out)) - before
+
+
 def main():
     ap = argparse.ArgumentParser(description="抓取双色球全量历史开奖")
     ap.add_argument("--out", default=os.path.join(HERE, "draws.csv"))

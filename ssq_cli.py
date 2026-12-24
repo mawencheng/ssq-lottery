@@ -46,6 +46,8 @@ def build_parser() -> argparse.ArgumentParser:
                     help="复式 D1 口径：best=通过率最高；strict=底层每注都必须过（默认 best）")
     ap.add_argument("--interactive", action="store_true", help="交互输入参数")
     ap.add_argument("--expand-compound", action="store_true", help="列出复式底层每一注")
+    ap.add_argument("--auto-update", action="store_true",
+                    help="生成前自动增量更新 draws.csv/prizes.csv（失败回退旧数据继续）")
     ap.add_argument("--seed", type=int, default=None, help="随机种子（便于复现）")
     return ap
 
@@ -205,6 +207,11 @@ def main(argv=None) -> int:
 
     if args.seed is not None:
         random.seed(args.seed)
+
+    if args.auto_update:                       # 必须先于读取/构建历史
+        res = app.auto_update(True)
+        if res["updated"]:
+            app.reload_history()               # 保证“上期”是新末期
 
     red_miss, blue_miss, last_red, last_blue, high_freq, pools = _prepare()
     print("=" * 92)

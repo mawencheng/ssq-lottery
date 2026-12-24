@@ -55,6 +55,51 @@ from ssq.backtest import BacktestReport, PeriodResult, hypergeom_pmf, run_backte
 # 数据文件：draws.csv（与本文件同目录，可用环境变量 SSQ_DRAWS 覆盖路径）
 # 列：period,red1,red2,red3,red4,red5,red6,blue；首行表头；旧期在前，最新一期追加到末尾
 DRAWS_FILE = os.environ.get("SSQ_DRAWS") or os.path.join(_HERE, "draws.csv")
+PRIZES_FILE = os.path.join(_HERE, "prizes.csv")
+
+
+def auto_update(enabled: bool = True, updater=None, draws_file=None, prizes_file=None) -> dict:
+    """生成前自动增量更新；失败只警告并回退旧数据，绝不抛异常。
+
+    updater(draws_path, prizes_path) -> 新增期数；默认复用 fetch_draws.update_incremental。
+    """
+    if not enabled:
+        return {"ok": True, "updated": False, "added": 0, "message": "未开启"}
+    draws_path = draws_file or DRAWS_FILE
+    prizes_path = prizes_file or PRIZES_FILE
+    if updater is None:
+        try:
+            from fetch_draws import update_incremental as updater  # 复用同一套接口解析
+        except Exception as exc:  # noqa: BLE001
+            print(f"\n⚠️ 自动更新不可用（{type(exc).__name__}: {exc}）→ 继续用现有数据生成",
+                  file=sys.stderr)
+            return {"ok": False, "updated": False, "added": 0, "message": str(exc)}
+    try:
+        added = int(updater(draws_path, prizes_path) or 0)
+    except Exception as exc:  # noqa: BLE001  网络/接口/校验/权限失败一律回退
+        print(f"\n⚠️ 自动更新失败（{type(exc).__name__}: {exc}）→ 已回退到现有 "
+              f"{os.path.basename(draws_path)} 继续生成", file=sys.stderr)
+        return {"ok": False, "updated": False, "added": 0, "message": str(exc)}
+    if added <= 0:
+        print("✅ 自动更新：数据已是最新，继续生成")
+        return {"ok": True, "updated": False, "added": 0, "message": "已是最新"}
+    print(f"✅ 自动更新：新增 {added} 期，已重新加载数据")
+    return {"ok": True, "updated": True, "added": added, "message": f"新增 {added} 期"}
+
+
+def reload_history(path=None):
+    """重新读取 draws.csv（自动更新后必须调用，避免继续用 import 时的旧数据）。"""
+    global history_draws
+    history_draws = load_draws_csv(path or DRAWS_FILE)
+    return history_draws
+
+
+# 主程序入口：只有直接运行时才在“读取历史”之前尝试自动更新
+if __name__ == "__main__" and "--auto-update" in sys.argv[1:]:
+    _auto_res = auto_update(True)
+    if _auto_res["updated"]:
+        pass                        # 下面紧接着会读取最新 draws.csv
+
 try:
     history_draws = load_draws_csv(DRAWS_FILE)
 except DataError as _exc:
