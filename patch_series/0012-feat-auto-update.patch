@@ -1,0 +1,333 @@
+From 43741feb47854c1b2db0f383806d23ca6e7997db Mon Sep 17 00:00:00 2001
+From: traeagent <traeagent@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 17:35:38 +0800
+Subject: [PATCH] feat(cli): add --auto-update with fallback to existing data
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- fetch_draws.py 新增 update_incremental()：复用 run_update 的抓取/校验/追加/文档同步，
+  返回新增期数（0=已是最新），失败抛 UpdateError 且不写半截数据。
+- ssq_last_last.py：新增 auto_update(enabled, updater, draws_file, prizes_file)
+  与 reload_history()；主程序仅在命令行含 --auto-update 且直接运行时，在读取历史前更新，
+  失败打印 warning 并回退旧 draws.csv 继续生成（退出码 0），无新数据提示“已是最新”。
+- ssq_cli.py：新增 --auto-update；更新成功后 reload_history()，保证“上期”是新末期。
+- tests/test_auto_update.py：6 项（默认不调用、成功刷新末期并进入生成、失败回退且继续生成、
+  不写半截数据、无新数据、CLI 解析与调用时序）。
+- README §1/§12、运行说明 §10 补用法与失败回退说明；默认关闭，原命令行为不变。
+- 全量 135 项测试通过；v7 基线 PASS（数据仍为 2104 期/末 2026146）。
+---
+ README.md                                     |  13 ++
+ fetch_draws.py                                |  19 +++
+ ssq_cli.py                                    |   7 +
+ ssq_last_last.py                              |  45 ++++++
+ tests/test_auto_update.py                     | 128 ++++++++++++++++++
+ ...0\350\241\214\350\257\264\346\230\216.txt" |   4 +
+ 6 files changed, 216 insertions(+)
+ create mode 100644 tests/test_auto_update.py
+
+diff --git a/README.md b/README.md
+index bbdf729..5955c43 100644
+--- a/README.md
++++ b/README.md
+@@ -55,6 +55,10 @@ python3 param_sweep.py
+ # 大众度模块独立验收（约束/显著性/可复现）
+ python3 verify_mass_acceptance.py
+ 
++# 生成前先自动增量更新到最新已开奖期（失败回退旧数据，仍可继续生成）
++python3 ssq_last_last.py --auto-update
++python3 ssq_cli.py --auto-update
++
+ # 单式 + 复式（默认 2 注单式；复式需显式传参）
+ python3 ssq_cli.py
+ python3 ssq_cli.py --compound-red 7 --compound-blue 1
+@@ -638,6 +642,10 @@ python3 ssq_cli.py --interactive                          # 交互输入（带
+ 
+ 参数（默认值 = 不生成复式，旧行为不变）：
+ 
++| 参数 | 默认 | 含义 |
++|---|---|---|
++| `--auto-update` | 关闭 | 生成前增量更新 `draws.csv`/`prizes.csv`（复用 `fetch_draws.py --update` 同一套接口解析） |
++
+ | 参数 | 默认 | 含义 |
+ |---|---|---|
+ | `--single-count` | 2 | 单式注数（与参数区 `generate_count` 一致） |
+@@ -666,6 +674,11 @@ python3 ssq_cli.py --interactive                          # 交互输入（带
+ **历史完整 6+1 排除**（`exclude_history_full=True` 时）：复式拆开后的任一底层单注命中历史，
+ 整张候选直接拒绝；预算内找不到就报错，**不会降级返回命中历史的复式**。
+ 
++**`--auto-update` 语义**：在读取/构建历史之前执行更新；成功后**重新加载** `draws.csv`，
++生成用的“上期”就是新末期（不会沿用 import 时的旧数据）；无新数据打印“已是最新”继续。
++网络/接口/校验/权限失败时打印 warning，**保留旧 `draws.csv`/`prizes.csv` 继续生成，退出码 0**，
++不会写入半截数据。默认关闭，原有命令行为不变。
++
+ 输出：单式表与原主程序一致；每张复式给出红/蓝号码、展开注数、成本、D1 通过率、历史重复数（应为 0）、
+ 与单式最大重合；`--expand-compound` 才逐注展开。
+ 
+diff --git a/fetch_draws.py b/fetch_draws.py
+index 7103192..9cfefcc 100644
+--- a/fetch_draws.py
++++ b/fetch_draws.py
+@@ -456,6 +456,25 @@ def run_update(a):
+     return 0
+ 
+ 
++def update_incremental(out=None, prizes_out=None, sync_docs=True):
++    """供其它模块调用：从最后一期之后增量补齐，返回新增期数（0=已是最新）。
++
++    复用 run_update 的全部逻辑（抓取/校验/追加/文档同步），失败抛 UpdateError，
++    不会写入半截数据。
++    """
++    import argparse as _ap
++    a = _ap.Namespace(
++        out=out or os.path.join(HERE, "draws.csv"),
++        prizes_out=prizes_out or os.path.join(HERE, "prizes.csv"),
++        page_size=30, timeout=15.0, retries=4, sleep=0.5, dry_run=False,
++        readme=os.path.join(HERE, "README.md") if sync_docs else None,
++        guide=os.path.join(HERE, "运行说明.txt") if sync_docs else None,
++    )
++    before = len(read_existing(a.out))
++    run_update(a)
++    return len(read_existing(a.out)) - before
++
++
+ def main():
+     ap = argparse.ArgumentParser(description="抓取双色球全量历史开奖")
+     ap.add_argument("--out", default=os.path.join(HERE, "draws.csv"))
+diff --git a/ssq_cli.py b/ssq_cli.py
+index 0ec952f..2e7bbb0 100644
+--- a/ssq_cli.py
++++ b/ssq_cli.py
+@@ -46,6 +46,8 @@ def build_parser() -> argparse.ArgumentParser:
+                     help="复式 D1 口径：best=通过率最高；strict=底层每注都必须过（默认 best）")
+     ap.add_argument("--interactive", action="store_true", help="交互输入参数")
+     ap.add_argument("--expand-compound", action="store_true", help="列出复式底层每一注")
++    ap.add_argument("--auto-update", action="store_true",
++                    help="生成前自动增量更新 draws.csv/prizes.csv（失败回退旧数据继续）")
+     ap.add_argument("--seed", type=int, default=None, help="随机种子（便于复现）")
+     return ap
+ 
+@@ -206,6 +208,11 @@ def main(argv=None) -> int:
+     if args.seed is not None:
+         random.seed(args.seed)
+ 
++    if args.auto_update:                       # 必须先于读取/构建历史
++        res = app.auto_update(True)
++        if res["updated"]:
++            app.reload_history()               # 保证“上期”是新末期
++
+     red_miss, blue_miss, last_red, last_blue, high_freq, pools = _prepare()
+     print("=" * 92)
+     print(f"双色球 CLI｜单式 {p['single_count']} 注｜"
+diff --git a/ssq_last_last.py b/ssq_last_last.py
+index e0e63bb..1580142 100644
+--- a/ssq_last_last.py
++++ b/ssq_last_last.py
+@@ -55,6 +55,51 @@ from ssq.backtest import BacktestReport, PeriodResult, hypergeom_pmf, run_backte
+ # 数据文件：draws.csv（与本文件同目录，可用环境变量 SSQ_DRAWS 覆盖路径）
+ # 列：period,red1,red2,red3,red4,red5,red6,blue；首行表头；旧期在前，最新一期追加到末尾
+ DRAWS_FILE = os.environ.get("SSQ_DRAWS") or os.path.join(_HERE, "draws.csv")
++PRIZES_FILE = os.path.join(_HERE, "prizes.csv")
++
++
++def auto_update(enabled: bool = True, updater=None, draws_file=None, prizes_file=None) -> dict:
++    """生成前自动增量更新；失败只警告并回退旧数据，绝不抛异常。
++
++    updater(draws_path, prizes_path) -> 新增期数；默认复用 fetch_draws.update_incremental。
++    """
++    if not enabled:
++        return {"ok": True, "updated": False, "added": 0, "message": "未开启"}
++    draws_path = draws_file or DRAWS_FILE
++    prizes_path = prizes_file or PRIZES_FILE
++    if updater is None:
++        try:
++            from fetch_draws import update_incremental as updater  # 复用同一套接口解析
++        except Exception as exc:  # noqa: BLE001
++            print(f"\n⚠️ 自动更新不可用（{type(exc).__name__}: {exc}）→ 继续用现有数据生成",
++                  file=sys.stderr)
++            return {"ok": False, "updated": False, "added": 0, "message": str(exc)}
++    try:
++        added = int(updater(draws_path, prizes_path) or 0)
++    except Exception as exc:  # noqa: BLE001  网络/接口/校验/权限失败一律回退
++        print(f"\n⚠️ 自动更新失败（{type(exc).__name__}: {exc}）→ 已回退到现有 "
++              f"{os.path.basename(draws_path)} 继续生成", file=sys.stderr)
++        return {"ok": False, "updated": False, "added": 0, "message": str(exc)}
++    if added <= 0:
++        print("✅ 自动更新：数据已是最新，继续生成")
++        return {"ok": True, "updated": False, "added": 0, "message": "已是最新"}
++    print(f"✅ 自动更新：新增 {added} 期，已重新加载数据")
++    return {"ok": True, "updated": True, "added": added, "message": f"新增 {added} 期"}
++
++
++def reload_history(path=None):
++    """重新读取 draws.csv（自动更新后必须调用，避免继续用 import 时的旧数据）。"""
++    global history_draws
++    history_draws = load_draws_csv(path or DRAWS_FILE)
++    return history_draws
++
++
++# 主程序入口：只有直接运行时才在“读取历史”之前尝试自动更新
++if __name__ == "__main__" and "--auto-update" in sys.argv[1:]:
++    _auto_res = auto_update(True)
++    if _auto_res["updated"]:
++        pass                        # 下面紧接着会读取最新 draws.csv
++
+ try:
+     history_draws = load_draws_csv(DRAWS_FILE)
+ except DataError as _exc:
+diff --git a/tests/test_auto_update.py b/tests/test_auto_update.py
+new file mode 100644
+index 0000000..f7581ef
+--- /dev/null
++++ b/tests/test_auto_update.py
+@@ -0,0 +1,128 @@
++# -*- coding: utf-8 -*-
++"""--auto-update：成功刷新末期、失败回退旧数据、默认关闭、无新数据。"""
++import contextlib
++import io
++import os
++import tempfile
++import unittest
++
++import ssq_cli
++import ssq_last_last as app
++from ssq.generator import build_context, generate
++
++NEW_ROW = "2026999,1,2,3,4,5,6,7"
++
++
++def _temp_draws(rows=5):
++    """用现有 draws.csv 的表头 + 末尾若干期造临时文件。"""
++    with open(app.DRAWS_FILE, encoding="utf-8", newline="") as f:
++        lines = f.read().splitlines()
++    fd, path = tempfile.mkstemp(suffix=".csv")
++    with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
++        f.write("\n".join([lines[0]] + lines[-rows:]) + "\n")
++    return path
++
++
++class TestAutoUpdate(unittest.TestCase):
++    def tearDown(self):
++        app.reload_history()          # 恢复真实数据，避免影响其它测试
++        app.DRAWS_FILE = os.environ.get("SSQ_DRAWS") or os.path.join(
++            os.path.dirname(os.path.abspath(app.__file__)), "draws.csv")
++
++    def test_disabled_does_not_call_updater(self):
++        called = []
++
++        def updater(_d, _p):
++            called.append(1)
++            return 1
++
++        res = app.auto_update(False, updater=updater)
++        self.assertEqual(called, [])
++        self.assertEqual(res["message"], "未开启")
++        self.assertFalse(res["updated"])
++
++    def test_success_reloads_new_last_period(self):
++        tmp = _temp_draws()
++
++        def updater(draws_path, _prizes):
++            with open(draws_path, "a", encoding="utf-8", newline="") as f:
++                f.write(NEW_ROW + "\n")
++            return 1
++
++        try:
++            res = app.auto_update(True, updater=updater, draws_file=tmp)
++            self.assertTrue(res["updated"])
++            self.assertEqual(res["added"], 1)
++            app.reload_history(tmp)
++            self.assertEqual(app.history_draws[-1][0], (1, 2, 3, 4, 5, 6))
++            ctx = build_context(app.history_draws, app.config_from_globals())
++            self.assertEqual(ctx.last_red, (1, 2, 3, 4, 5, 6))   # “上期”= 新末期
++        finally:
++            os.unlink(tmp)
++
++    def test_failure_keeps_old_data_and_generation_continues(self):
++        tmp = _temp_draws()
++        before = open(tmp, "rb").read()
++
++        def updater(_d, _p):
++            raise RuntimeError("network down")
++
++        try:
++            buf = io.StringIO()
++            with contextlib.redirect_stderr(buf):
++                res = app.auto_update(True, updater=updater, draws_file=tmp)
++            self.assertFalse(res["ok"])
++            self.assertFalse(res["updated"])
++            self.assertIn("回退", buf.getvalue())
++            self.assertEqual(open(tmp, "rb").read(), before)      # 不写半截数据
++            cfg = app.config_from_globals()
++            out = generate(cfg, build_context(app.history_draws, cfg), k=1)
++            self.assertEqual(len(out.tickets), 1)                 # 仍能正常生成
++        finally:
++            os.unlink(tmp)
++
++    def test_no_new_data(self):
++        tmp = _temp_draws()
++        try:
++            buf = io.StringIO()
++            with contextlib.redirect_stdout(buf):
++                res = app.auto_update(True, updater=lambda d, p: 0, draws_file=tmp)
++            self.assertTrue(res["ok"])
++            self.assertFalse(res["updated"])
++            self.assertEqual(res["message"], "已是最新")
++            self.assertIn("已是最新", buf.getvalue())
++        finally:
++            os.unlink(tmp)
++
++    def test_cli_flag_default_off(self):
++        self.assertFalse(ssq_cli.build_parser().parse_args([]).auto_update)
++        self.assertTrue(ssq_cli.build_parser().parse_args(["--auto-update"]).auto_update)
++
++    def test_cli_calls_update_before_generation(self):
++        tmp = _temp_draws()
++        saved_update, saved_draws = app.auto_update, app.DRAWS_FILE
++        app.DRAWS_FILE = tmp
++        calls = []
++
++        def fake_update(enabled=True, **_kw):
++            calls.append(enabled)
++            with open(tmp, "a", encoding="utf-8", newline="") as f:
++                f.write(NEW_ROW + "\n")
++            return {"ok": True, "updated": True, "added": 1, "message": "新增 1 期"}
++
++        app.auto_update = fake_update
++        buf = io.StringIO()
++        try:
++            with contextlib.redirect_stdout(buf):
++                rc = ssq_cli.main(["--single-count", "0", "--auto-update", "--seed", "1"])
++            self.assertEqual(rc, 0)
++            self.assertEqual(calls, [True])
++            # 生成用的是更新后的末期（而不是 import 时的旧数据）
++            self.assertIn("上期开奖：红 [1, 2, 3, 4, 5, 6]", buf.getvalue())
++        finally:
++            app.auto_update, app.DRAWS_FILE = saved_update, saved_draws
++            os.unlink(tmp)
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git "a/\350\277\220\350\241\214\350\257\264\346\230\216.txt" "b/\350\277\220\350\241\214\350\257\264\346\230\216.txt"
+index 75b36aa..ce2c754 100644
+--- "a/\350\277\220\350\241\214\350\257\264\346\230\216.txt"
++++ "b/\350\277\220\350\241\214\350\257\264\346\230\216.txt"
+@@ -92,6 +92,8 @@
+   结论：两档都没有可用信号（95%CI 跨 0.5、LogLoss 不及常数基准），未接入默认生成器。
+ 
+ 十、单式 + 复式 CLI（ssq_cli.py）
++  python3 ssq_last_last.py --auto-update           # 生成前自动增量更新（失败回退旧数据）
++  python3 ssq_cli.py --auto-update                 # 同上；更新成功后会重新加载 draws.csv
+   python3 ssq_cli.py                               # 默认 2 注单式，行为与主程序一致
+   python3 ssq_cli.py --single-count 5
+   python3 ssq_cli.py --compound-red 7 --compound-blue 1        # 7+1：7 注 / 14 元
+@@ -103,3 +105,5 @@
+         6+1 视为单式；best=通过率最高，strict=底层每注都必须过 D1；
+         exclude_history_full（默认 True）时底层任一注命中历史则整张拒绝，不降级；
+         复式不改变任何一注的中奖概率，请理性小额娱乐。
++  --auto-update：默认关闭。开启后先增量更新 draws/prizes 再读历史；无新数据提示“已是最新”；
++        网络/接口/校验失败只 warning，保留旧 CSV 继续生成，退出码 0，不写半截数据。
+-- 
+2.47.3
+
